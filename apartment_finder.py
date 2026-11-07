@@ -1,0 +1,869 @@
+#!/usr/bin/env python3
+"""Apartment finder: one daily email of new Chicago listings near the Brown Line or Metra.
+
+Sources
+  1. Domu neighbourhood pages, read with a headless browser.
+  2. Saved-search alert emails (Zillow, Redfin, Apartments.com, Domu) read from Gmail.
+
+Every listing is filtered by rent and bedrooms, placed on the map, measured against
+the nearest Brown Line / north side Metra station, deduplicated across sources and
+against earlier runs, then sent as one digest.
+
+Commands
+  python3 apartment_finder.py --setup             save Gmail address + app password
+  python3 apartment_finder.py --dry-run           build the digest, save it as a file, send nothing
+  python3 apartment_finder.py                     normal run (emails you if there is news)
+  python3 apartment_finder.py --install-schedule  run every day at 8:00 am (macOS)
+  add --debug to any run to save the raw pages and emails it read
+"""
+from __future__ import annotations
+
+import argparse
+import email
+import email.policy
+import getpass
+import html
+import imaplib
+import json
+import math
+import os
+import plistlib
+import re
+import smtplib
+import subprocess
+import sys
+from dataclasses import dataclass, field
+from datetime import date, datetime, timedelta
+from email.message import EmailMessage
+from pathlib import Path
+from urllib.parse import urljoin
+
+import requests
+from bs4 import BeautifulSoup
+
+# ----------------------------------------------------------------------------
+# Settings: edit these
+# ----------------------------------------------------------------------------
+MAX_RENT = 1500            # dollars per month, inclusive
+BEDROOMS = 1               # 0 = studio
+MAX_WALK_MINUTES = 10      # walking time to the nearest station
+NEAR_MISS_MINUTES = 2      # also show listings up to this much over, marked "just over"
+                           # (map positions and walk times are estimates, so the edge is fuzzy)
+MIN_LATITUDE = 41.9104     # North Ave (1600 N): nothing south of this counts as north side
+WALK_MINUTES_PER_MILE = 20  # 3 mph
+LOOKBACK_DAYS = 3          # how far back to read alert emails
+SEND_WHEN_NOTHING_NEW = False
+RUN_HOUR, RUN_MINUTE = 8, 0  # used by --install-schedule
+
+# Domu shows about 21 results per page, so the tool reads each north side
+# neighbourhood's own 1-bedroom page (newest first) instead of one citywide page.
+DOMU_NEIGHBORHOODS = [
+    # Brown Line
+    "old-town", "lincoln-park", "depaul", "lakeview", "roscoe-village", "north-center",
+    "st-bens", "ravenswood", "lincoln-square", "ravenswood-manor", "albany-park",
+    # Metra (UP-North, UP-Northwest, Milwaukee District North)
+    "irving-park", "old-irving-park", "mayfair", "jefferson-park", "norwood-park",
+    "edison-park", "forest-glen", "edgebrook", "rogers-park", "west-ridge", "portage-park",
+]
+DOMU_URLS = [f"https://www.domu.com/chicago/neighborhoods/{n}/1-bedroom-apartments-in-{n}"
+             for n in DOMU_NEIGHBORHOODS]
+
+# Alert emails are recognised by the sender's domain.
+ALERT_SENDERS = {
+    "zillow.com": "Zillow",
+    "redfin.com": "Redfin",
+    "apartments.com": "Apartments.com",
+    "domu.com": "Domu",
+}
+
+# name, line, latitude, longitude
+# Brown Line: City of Chicago data portal, "CTA - System Information - List of 'L' Stops".
+# Metra: coordinates published on each station's Wikipedia page.
+STATIONS = [
+    ("Sedgwick", "Brown Line", 41.910409, -87.639302),
+    ("Armitage", "Brown Line", 41.918217, -87.652644),
+    ("Fullerton", "Brown Line", 41.925051, -87.652866),
+    ("Diversey", "Brown Line", 41.932732, -87.653131),
+    ("Wellington", "Brown Line", 41.936033, -87.653266),
+    ("Belmont", "Brown Line", 41.939751, -87.653380),
+    ("Southport", "Brown Line", 41.943744, -87.663619),
+    ("Paulina", "Brown Line", 41.943623, -87.670907),
+    ("Addison", "Brown Line", 41.947028, -87.674642),
+    ("Irving Park", "Brown Line", 41.954521, -87.674868),
+    ("Montrose", "Brown Line", 41.961756, -87.675047),
+    ("Damen", "Brown Line", 41.966286, -87.678639),
+    ("Western", "Brown Line", 41.966163, -87.688502),
+    ("Rockwell", "Brown Line", 41.966115, -87.694100),
+    ("Francisco", "Brown Line", 41.966046, -87.701644),
+    ("Kedzie", "Brown Line", 41.965996, -87.708821),
+    ("Kimball", "Brown Line", 41.967901, -87.713065),
+    ("Clybourn", "Metra UP-N / UP-NW", 41.91716, -87.66824),
+    ("Ravenswood", "Metra UP-N", 41.9684, -87.6743),
+    ("Peterson/Ridge", "Metra UP-N", 41.991484, -87.67489),
+    ("Rogers Park", "Metra UP-N", 42.0093, -87.6755),
+    ("Irving Park", "Metra UP-NW", 41.9525, -87.7301),
+    ("Jefferson Park", "Metra UP-NW", 41.970766, -87.761232),
+    ("Gladstone Park", "Metra UP-NW", 41.9798, -87.7779),
+    ("Norwood Park", "Metra UP-NW", 41.9918, -87.7989),
+    ("Edison Park", "Metra UP-NW", 42.0025, -87.8180),
+    ("Healy", "Metra MD-N", 41.9248, -87.7280),
+    ("Grayland", "Metra MD-N", 41.9488, -87.7405),
+    ("Mayfair", "Metra MD-N", 41.9602, -87.7463),
+    ("Forest Glen", "Metra MD-N", 41.9781, -87.7556),
+    ("Edgebrook", "Metra MD-N", 41.9979, -87.7657),
+]
+
+EXPLAIN = False             # set by --explain
+# APARTMENT_FINDER_HOME lets a cloud run keep its data inside the project folder
+HOME = Path(os.environ.get("APARTMENT_FINDER_HOME") or Path.home() / ".apartment_finder")
+STATE_FILE = HOME / "state.json"
+CRED_FILE = HOME / "credentials.json"
+DEBUG_DIR = HOME / "debug"
+USER_AGENT = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 "
+              "(KHTML, like Gecko) Version/17.0 Safari/605.1.15")
+
+# ----------------------------------------------------------------------------
+# Pulling listings out of a page or an email
+# ----------------------------------------------------------------------------
+# "$610K" or "$1.2M" is a sale price, not rent, so a K/M right after the number rules it out
+PRICE_RE = re.compile(r"\$\s?(\d{1,2},\d{3}|\d{3,5})(?![\d,]|\.(?!00\b)\d|\s?[kKmM]\b)")
+ADDR_RE = re.compile(
+    r"(?<![\d,$.#])\b(\d{2,5})\s+(?:(N|S|E|W|North|South|East|West)\.?\s+)?"
+    r"((?:[A-Za-z][\w.'’-]*\s+){0,3}?)"
+    r"(Avenue|Ave|Street|St|Boulevard|Blvd|Road|Rd|Drive|Dr|Place|Pl|Court|Ct|"
+    r"Parkway|Pkwy|Terrace|Ter|Lane|Ln|Way|Broadway)\b",
+    re.I,
+)
+ZIP_RE = re.compile(r"\b(60[0-9]{3})\b")
+BED_RANGE_RE = re.compile(r"(studio|\d)\s*(?:-|–|to)\s*(\d)\s*(?:bedrooms?|beds?|bds?|brs?)\b", re.I)
+BED_RE = re.compile(r"(\d)\s*(?:bedrooms?|beds?|bds?|brs?)\b", re.I)
+
+
+@dataclass
+class Listing:
+    source: str
+    url: str
+    address: str            # "4532 N Damen Ave"
+    key: str                # normalised address used for matching duplicates
+    price: int
+    beds: tuple | None      # (low, high) or None when not stated
+    zip: str = ""
+    lat: float | None = None
+    lon: float | None = None
+    station: str = ""
+    walk_min: float | None = None
+    links: dict = field(default_factory=dict)   # source -> url
+    notes: list = field(default_factory=list)
+
+
+FOREIGN_ZIP_RE = re.compile(r"\b(?!60)\d{5}\b")
+
+
+def local_matches(text):
+    """Street addresses in text, minus ones followed by a non-Chicago ZIP code, such as
+    'Zillow, 1301 Second Avenue, Seattle, WA 98101' in an email footer."""
+    return [m for m in ADDR_RE.finditer(text)
+            if not FOREIGN_ZIP_RE.search(text[m.end():m.end() + 60])]
+
+
+def parse_address(text):
+    """Return (display address, match key) for the first local street address in text."""
+    found = local_matches(text)
+    if not found:
+        return None
+    m = found[0]
+    num, direction, name, suffix = m.group(1), (m.group(2) or ""), m.group(3).strip(), m.group(4)
+    direction = direction[:1].upper()
+    display = " ".join(p for p in (num, direction, name.title(), suffix.title()) if p)
+    first_word = (name.split() or [suffix])[0]
+    key = re.sub(r"[^a-z0-9 ]", "", f"{num} {direction} {first_word}".lower())
+    return display, " ".join(key.split())
+
+
+def parse_beds(text):
+    m = BED_RANGE_RE.search(text)
+    if m:
+        low = 0 if m.group(1).lower() == "studio" else int(m.group(1))
+        return (low, int(m.group(2)))
+    m = BED_RE.search(text)
+    if m:
+        return (int(m.group(1)), int(m.group(1)))
+    if re.search(r"\bstudio\b", text, re.I):
+        return (0, 0)
+    return None
+
+
+PAIR_RE = re.compile(r"\$\s?(\d{1,2},\d{3}|\d{3,5})\+?\s*(?:/\s*mo\w*)?\s*"
+                     r"(studio|\d\s*(?:bedrooms?|beds?|bds?|brs?))\b", re.I)
+
+
+def price_for_bedrooms(text):
+    """Pick the right rent when one listing shows several unit sizes,
+    e.g. "$1,740+ Studio  $2,019+ 1 Bed  $3,267+ 2 Beds".
+    Returns (price, beds), or None when the wanted size is not offered."""
+    pairs = []
+    for m in PAIR_RE.finditer(text):
+        size = 0 if m.group(2).lower().startswith("studio") else int(m.group(2)[0])
+        pairs.append((int(m.group(1).replace(",", "")), size))
+    if len(pairs) < 2:
+        return None if not PRICE_RE.search(text) else (
+            int(PRICE_RE.search(text).group(1).replace(",", "")), parse_beds(text))
+    wanted = [price for price, size in pairs if size == BEDROOMS]
+    return (min(wanted), (BEDROOMS, BEDROOMS)) if wanted else None
+
+
+def make_listing(source, text, link_titles, link, base_url):
+    parsed = parse_address(text)
+    picked = price_for_bedrooms(text)
+    if not parsed or not picked:
+        return None
+    price, beds = picked
+    if not 300 <= price <= 20000:
+        return None
+    if beds is None:
+        beds = parse_beds(text + " " + link_titles)
+    url = urljoin(base_url, link) if link else base_url
+    zip_match = ZIP_RE.search(text)
+    return Listing(source=source, url=url, address=parsed[0], key=parsed[1], price=price,
+                   beds=beds, zip=zip_match.group(1) if zip_match else "", links={source: url})
+
+
+def usable_link(href):
+    return href and not href.startswith(("#", "mailto:", "tel:"))
+
+
+def split_by_address(block):
+    """For a block holding several listings, cut it into one chunk per street address.
+
+    Emails differ in whether a listing's price comes after its address or before it, so
+    both cuts are tried and the one where more chunks contain a price wins (ties go to
+    price-after-address). Returns (text, lead text, link, ids of the text pieces)."""
+    events = []
+    for el in block.descendants:
+        if getattr(el, "name", None) == "a" and usable_link(el.get("href")):
+            events.append(("a", el["href"], None))
+        elif isinstance(el, str) and el.strip() and getattr(el.parent, "name", "") not in ("script", "style"):
+            events.append(("s", el.strip(), id(el)))
+    starts = [i for i, (kind, val, _) in enumerate(events) if kind == "s" and local_matches(val)]
+
+    def chunk(lo, hi, addr):
+        piece = events[lo:hi]
+        text = " ".join(val for kind, val, _ in piece if kind == "s")
+        links_before = [val for kind, val, _ in events[lo:addr] if kind == "a"]
+        links_after = [val for kind, val, _ in events[addr:hi] if kind == "a"]
+        link = (links_before[-1:] or links_after[:1] or [""])[0]
+        return text, link, {ref for kind, _, ref in piece if kind == "s"}
+
+    forward, backward = [], []
+    for n, start in enumerate(starts):
+        prev = starts[n - 1] if n else -1
+        nxt = starts[n + 1] if n + 1 < len(starts) else len(events)
+        lead = " ".join(val for kind, val, _ in events[prev + 1:start] if kind == "s")
+        text, link, ids = chunk(start, nxt, start)          # price after the address
+        before_links = [v for k, v, _ in events[prev + 1:start] if k == "a"]
+        if before_links:
+            link = before_links[-1]
+        forward.append((text, lead, link, ids))
+        text, link, ids = chunk(prev + 1, start + 1, start + 1)   # price before the address
+        later = [v for k, v, _ in events[start + 1:nxt] if k == "a"]
+        before = [v for k, v, _ in events[prev + 1:start + 1] if k == "a"]
+        backward.append((text, "", (before[-1:] or later[:1] or [""])[0], ids))
+
+    def score(chunks):
+        return sum(1 for text, *_ in chunks if PRICE_RE.search(text))
+    return backward if score(backward) > score(forward) else forward
+
+
+def find_card(node):
+    """The smallest block around a price that also holds a street address and a link."""
+    card = node.parent
+    for _ in range(10):
+        if card is None or card.name in ("body", "html", "[document]"):
+            return None
+        if local_matches(card.get_text(" ", strip=True)) and (
+                card.find("a", href=True) or card.find_parent("a", href=True)):
+            return card
+        card = card.parent
+    return None
+
+
+def extract_listings(markup, source, base_url=""):
+    """Find listings in HTML without relying on class names, so it survives redesigns.
+
+    Pass 1: a listing is the smallest block holding a price, one street address and a link.
+    Pass 2: prices left over sit in a block holding several listings (some alert emails
+    put them all in one table); that block is cut into one piece per address, and only the
+    piece containing the price is used, so a stray promo price is never paired up wrongly.
+    """
+    soup = BeautifulSoup(markup, "html.parser")
+    for tag in soup(["script", "style", "head"]):
+        tag.decompose()
+    found, covered, leftovers, used = [], set(), [], set()
+    price_nodes = soup.find_all(string=PRICE_RE)
+    for node in price_nodes:
+        card = find_card(node)
+        if card is None:
+            continue
+        text = card.get_text(" ", strip=True)
+        keys = {parse_address(m.group(0))[1] for m in local_matches(text)}
+        if len(keys) != 1:
+            leftovers.append((node, card))
+            continue
+        covered.update(id(s) for s in card.find_all(string=PRICE_RE))
+        if id(card) in used:
+            continue
+        used.add(id(card))
+        titles = " ".join(a.get("title", "") for a in card.find_all("a"))
+        link = next((a["href"] for a in card.find_all("a", href=True) if usable_link(a["href"])), "")
+        if not link and card.find_parent("a", href=True):      # the whole card is one link
+            link = card.find_parent("a", href=True)["href"]
+        item = make_listing(source, text, titles, link, base_url)
+        if item:
+            found.append(item)
+    split_cache, done = {}, set()
+    for node, card in leftovers:
+        if id(node) in covered:
+            continue
+        chunks = split_cache.setdefault(id(card), split_by_address(card))
+        for n, (text, lead, link, ids) in enumerate(chunks):
+            # skip pieces that overlap a listing already read in pass 1
+            if id(node) in ids and (id(card), n) not in done and not ids & covered:
+                done.add((id(card), n))
+                item = make_listing(source, text, lead, link, base_url)
+                if item:
+                    found.append(item)
+    unique = {}
+    for item in found:                     # the same listing can be reached twice
+        unique.setdefault((item.key, item.price), item)
+    return list(unique.values())
+
+
+# ----------------------------------------------------------------------------
+# Sources
+# ----------------------------------------------------------------------------
+def save_debug(name, content):
+    DEBUG_DIR.mkdir(parents=True, exist_ok=True)
+    (DEBUG_DIR / name).write_text(content, encoding="utf-8", errors="replace")
+
+
+NAME_ADDR_RE = re.compile(r"^(\d{2,5})\s+(N|S|E|W|North|South|East|West)\.?\s+([A-Za-z]+)", re.I)
+
+
+def parse_domu(markup, base_url):
+    """Read Domu's result cards. Each card carries its own map coordinates, so these
+    listings never need the geocoder. Domu often shows a building name, not a street address."""
+    soup = BeautifulSoup(markup, "html.parser")
+    found = []
+    for card in soup.select(".domu-search-listing"):
+        price = PRICE_RE.search(card.get("data-price", ""))
+        addr_tag = card.select_one(".listing-address")
+        title_tag = card.select_one(".listing-title")
+        link = card.select_one(".listing-price a[href], a.listing-title[href]")
+        if not (price and addr_tag and link):
+            continue
+        address = " ".join(addr_tag.get_text(" ", strip=True).split())
+        name = address.split(",")[0]
+        parsed = parse_address(address)
+        named = NAME_ADDR_RE.match(name)
+        if parsed:
+            key = parsed[1]
+        elif named:      # "5500 South Cornell": a street address without "Ave"/"St"
+            key = f"{named.group(1)} {named.group(2)[0]} {named.group(3)}".lower()
+        else:
+            key = "domu " + card.get("data-nid", name.lower())
+        url = urljoin(base_url, link["href"])
+        item = Listing(source="Domu", url=url, address=address.replace(", Chicago, IL", ","),
+                       key=key, price=int(price.group(1).replace(",", "")),
+                       beds=parse_beds(title_tag.get_text(" ", strip=True) if title_tag else ""),
+                       links={"Domu": url})
+        try:
+            lat, lon = card.get("data-position", "").split(",")
+            item.lat, item.lon = float(lat), float(lon)
+        except ValueError:
+            pass
+        if "+" in card.get("data-price", ""):
+            item.notes.append("rent starts at this price: confirm the unit")
+        found.append(item)
+    return found
+
+
+# Advertising and tracking scripts Domu loads; none are needed to show listings.
+BLOCKED_HOSTS = ("googletagmanager.com", "google-analytics.com", "analytics.google.com",
+                 "doubleclick.net", "googlesyndication.com", "googleadservices.com",
+                 "facebook.net", "facebook.com", "reddit.com", "redditstatic.com",
+                 "hotjar.com", "clarity.ms", "tiktok.com", "bing.com", "pinterest.com")
+
+
+def _filter_request(route):
+    req = route.request
+    host = req.url.split("/")[2] if "://" in req.url else ""
+    if req.resource_type in ("image", "media", "font") or any(host.endswith(h) for h in BLOCKED_HOSTS):
+        return route.abort()
+    return route.continue_()
+
+
+def render_pages(urls):
+    """Load pages one at a time in a headless browser, because Domu fills in its results
+    with JavaScript. Yields (url, html or the Exception that stopped it).
+
+    Memory is kept low for small machines: a brand-new browser for every page (so nothing
+    builds up), no pictures, fonts, ads or trackers, one page process, and a small window.
+    """
+    from playwright.sync_api import sync_playwright
+    args = ["--disable-dev-shm-usage", "--disable-gpu", "--disable-extensions",
+            "--renderer-process-limit=1", "--disable-features=site-per-process,IsolateOrigins"]
+    with sync_playwright() as p:
+        for url in urls:
+            browser = p.chromium.launch(args=args)
+            try:
+                context = browser.new_context(user_agent=USER_AGENT,
+                                              viewport={"width": 1024, "height": 700})
+                context.route("**/*", _filter_request)
+                page = context.new_page()
+                page.goto(url, wait_until="domcontentloaded", timeout=60000)
+                try:
+                    page.wait_for_selector(".domu-search-listing", timeout=15000)
+                    try:                      # ask for newest first, then let the list reload
+                        if page.input_value("#edit-sort-clone", timeout=2000) != "acttime":
+                            page.select_option("#edit-sort-clone", "acttime", timeout=3000)
+                            page.wait_for_timeout(4000)
+                            page.wait_for_selector(".domu-search-listing", timeout=15000)
+                    except Exception:
+                        pass
+                except Exception:
+                    pass                      # no results on this page
+                result = page.content()
+            except Exception as exc:
+                result = exc
+            finally:
+                browser.close()
+            yield url, result
+
+
+def wait_for_network(max_wait=300):
+    """Right after the computer starts, the network can take a minute to come up.
+    Wait for it (up to 5 minutes) instead of failing every page."""
+    deadline = datetime.now() + timedelta(seconds=max_wait)
+    while True:
+        try:
+            requests.head("https://www.domu.com", headers={"User-Agent": USER_AGENT}, timeout=10)
+            return True
+        except requests.RequestException:
+            if datetime.now() > deadline:
+                return False
+            print("  waiting for the network...", flush=True)
+            import time
+            time.sleep(10)
+
+
+def fetch_domu(debug=False):
+    listings, loaded, failed = {}, 0, []
+
+    def read(urls, attempt):
+        nonlocal loaded
+        missed = []
+        for i, (url, page) in enumerate(render_pages(urls)):
+            print(f"  Domu page {i + 1} of {len(urls)}" + (" (retry)" if attempt else ""), flush=True)
+            if isinstance(page, Exception):
+                missed.append(url)
+                continue
+            loaded += 1
+            if debug:
+                save_debug(f"domu_{attempt}_{i}.html", page)
+            for item in parse_domu(page, url):
+                listings.setdefault(item.key, item)
+        return missed
+
+    try:
+        missed = read(DOMU_URLS, 0)
+        if missed:                       # one more try for pages that failed to load
+            missed = read(missed, 1)
+        failed = [u.rsplit("-in-", 1)[-1] for u in missed]
+    except ImportError:
+        return [], [(False, "Domu: skipped, Playwright is not installed")]
+    except Exception as exc:
+        failed.append(f"the remaining pages ({type(exc).__name__}: {exc})")
+    status = [(bool(listings), f"Domu: {len(listings)} listings read from {loaded} neighbourhood pages")]
+    if failed:
+        status.append((False, "Domu: could not load " + ", ".join(failed)))
+    return list(listings.values()), status
+
+
+def html_part(msg):
+    body = msg.get_body(preferencelist=("html", "plain"))
+    if body is None:
+        return ""
+    content = body.get_content()
+    if body.get_content_type() == "text/plain":
+        content = "<pre>" + html.escape(content) + "</pre>"
+    return content
+
+
+def fetch_alert_emails(creds, debug=False):
+    listings, status = [], []
+    since = (date.today() - timedelta(days=LOOKBACK_DAYS)).strftime("%d-%b-%Y")
+    try:
+        box = imaplib.IMAP4_SSL("imap.gmail.com")
+        box.login(creds["address"], creds["app_password"])
+        box.select('"[Gmail]/All Mail"', readonly=True)   # read-only: nothing gets marked as read
+    except Exception as exc:
+        return [], [(False, f"Gmail: could not sign in ({type(exc).__name__}: {exc})")]
+    for domain, source in ALERT_SENDERS.items():
+        try:
+            _, data = box.search(None, "SINCE", since, "FROM", f'"{domain}"')
+            ids = data[0].split()
+            count, unread_with_prices = 0, 0
+            for n, msg_id in enumerate(ids):
+                _, parts = box.fetch(msg_id, "(BODY.PEEK[])")
+                msg = email.message_from_bytes(parts[0][1], policy=email.policy.default)
+                body = html_part(msg)
+                if debug:
+                    save_debug(f"{source.lower().replace('.', '')}_{n}.html", body)
+                got = extract_listings(body, source)
+                # an email with rent-like prices but no listings read means the reader
+                # missed something; one with no prices is marketing and is not a problem
+                text = BeautifulSoup(body, "html.parser").get_text(" ")
+                if not got and any(300 <= int(m.group(1).replace(",", "")) <= 20000
+                                   for m in PRICE_RE.finditer(text)):
+                    unread_with_prices += 1
+                if EXPLAIN:
+                    print(f"  {source} email '{msg.get('Subject', '')[:70]}': {len(got)} listings found")
+                    for item in got:
+                        print(f"      {item.address}, ${item.price:,}, {beds_label(item.beds) or 'beds ?'}")
+                count += len(got)
+                listings += got
+            if not ids:
+                status.append((True, f"{source}: no alert emails in the last {LOOKBACK_DAYS} days"))
+            elif unread_with_prices:
+                status.append((False, f"{source}: {len(ids)} emails, {count} listings read; "
+                                      f"{unread_with_prices} email(s) had prices the tool could not read"))
+            else:
+                note = "" if count else " (no listing emails yet)"
+                status.append((True, f"{source}: {len(ids)} emails, {count} listings read{note}"))
+        except Exception as exc:
+            status.append((False, f"{source}: error reading emails ({type(exc).__name__}: {exc})"))
+    box.logout()
+    return listings, status
+
+
+# ----------------------------------------------------------------------------
+# Location
+# ----------------------------------------------------------------------------
+def geocode(listing, cache):
+    """Street address -> coordinates using the free US Census geocoder. Results are cached."""
+    if listing.key in cache:
+        return cache[listing.key]
+    query = f"{listing.address}, Chicago, IL {listing.zip}".strip()
+    result = None
+    try:
+        resp = requests.get(
+            "https://geocoding.geo.census.gov/geocoder/locations/onelineaddress",
+            params={"address": query, "benchmark": "Public_AR_Current", "format": "json"},
+            timeout=30)
+        matches = resp.json()["result"]["addressMatches"]
+        if matches:
+            result = [matches[0]["coordinates"]["y"], matches[0]["coordinates"]["x"]]
+        cache[listing.key] = result       # a lookup error is not cached, so it is retried next run
+    except Exception:
+        pass
+    return result
+
+
+def nearest_station(lat, lon):
+    """Walking minutes to the closest station.
+
+    Uses street-grid distance (north-south blocks plus east-west blocks), which matches
+    how you actually walk in Chicago better than a straight line does.
+    """
+    miles_per_lon = 69.17 * math.cos(math.radians(lat))
+    best = None
+    for name, line, s_lat, s_lon in STATIONS:
+        miles = abs(lat - s_lat) * 69.05 + abs(lon - s_lon) * miles_per_lon
+        if best is None or miles < best[0]:
+            best = (miles, f"{name} ({line})")
+    return best[0] * WALK_MINUTES_PER_MILE, best[1]
+
+
+# ----------------------------------------------------------------------------
+# Filtering and merging
+# ----------------------------------------------------------------------------
+def why(item, reason):
+    if EXPLAIN:
+        print(f"  [{item.source}] {item.address}, ${item.price:,}, {beds_label(item.beds) or 'beds ?'}: {reason}")
+
+
+def select(listings, state):
+    """Apply every filter. Returns (new listings on the map, new listings not placed)."""
+    if EXPLAIN:
+        print("\nWHY EACH LISTING WAS KEPT OR DROPPED")
+    merged = {}
+    for item in listings:
+        if item.price > MAX_RENT:
+            why(item, f"dropped, over ${MAX_RENT:,}")
+            continue
+        if item.beds and not item.beds[0] <= BEDROOMS <= item.beds[1]:
+            why(item, "dropped, wrong number of bedrooms")
+            continue
+        kept = merged.get(item.key)
+        if kept is None:
+            merged[item.key] = item
+        else:                                     # same address from another site
+            kept.links.update(item.links)
+            kept.price = min(kept.price, item.price)
+            kept.beds = kept.beds or item.beds
+            kept.zip = kept.zip or item.zip
+            kept.notes = kept.notes or item.notes
+            if kept.lat is None:
+                kept.lat, kept.lon = item.lat, item.lon
+    placed, unplaced = [], []
+    for item in merged.values():
+        if f"{item.key}|{item.price}" in state["seen"]:
+            why(item, "dropped, already emailed to you")
+            continue
+        if item.beds is None:
+            item.notes.append("bedrooms not stated")
+        elif item.beds[0] != item.beds[1]:
+            item.notes.append("building with several unit sizes: confirm the 1-bedroom rent")
+        if item.lat is None:
+            coords = geocode(item, state["geocode"])
+            if coords is None:
+                why(item, "kept, but the address could not be placed on the map")
+                unplaced.append(item)
+                continue
+            item.lat, item.lon = coords
+        if item.lat < MIN_LATITUDE:
+            why(item, "dropped, south of North Ave")
+            continue
+        item.walk_min, item.station = nearest_station(item.lat, item.lon)
+        if item.walk_min <= MAX_WALK_MINUTES + NEAR_MISS_MINUTES:
+            if item.walk_min > MAX_WALK_MINUTES:
+                item.notes.append(f"just over your {MAX_WALK_MINUTES}-minute limit")
+            why(item, f"KEPT, {item.walk_min:.0f} min walk to {item.station}")
+            placed.append(item)
+        else:
+            why(item, f"dropped, {item.walk_min:.0f} min walk to {item.station}")
+    placed.sort(key=lambda x: (x.walk_min, x.price))
+    unplaced.sort(key=lambda x: x.price)
+    return placed, unplaced
+
+
+# ----------------------------------------------------------------------------
+# Digest
+# ----------------------------------------------------------------------------
+def beds_label(beds):
+    if beds is None:
+        return ""
+    names = ["Studio" if b == 0 else f"{b} bed" for b in sorted(set(beds))]
+    return " to ".join(names)
+
+
+def build_digest(placed, unplaced, status):
+    esc = html.escape
+    rows, text = [], []
+
+    def card(item, where):
+        links = " · ".join(f'<a href="{esc(u)}">{esc(s)}</a>' for s, u in item.links.items())
+        note = f'<br><span style="color:#a15c00">{esc("; ".join(item.notes))}</span>' if item.notes else ""
+        rows.append(
+            f'<tr><td style="padding:10px 0;border-bottom:1px solid #ddd">'
+            f'<b>${item.price:,}</b> · {esc(beds_label(item.beds) or "beds ?")} · {esc(item.address)}'
+            f'<br>{esc(where)}<br>{links}{note}</td></tr>')
+        text.append(f"${item.price:,}  {beds_label(item.beds)}  {item.address}\n  {where}\n  "
+                    + "\n  ".join(f"{s}: {u}" for s, u in item.links.items())
+                    + (f"\n  Note: {'; '.join(item.notes)}" if item.notes else ""))
+
+    parts = []
+    if placed:
+        rows.append(f'<tr><td><h3>New listings within a {MAX_WALK_MINUTES}-minute walk</h3></td></tr>')
+        text.append(f"NEW LISTINGS WITHIN A {MAX_WALK_MINUTES}-MINUTE WALK")
+        for item in placed:
+            card(item, f"About {max(1, round(item.walk_min))} min walk to {item.station}")
+    if unplaced:
+        rows.append('<tr><td><h3>Could not place on the map (check the location yourself)</h3></td></tr>')
+        text.append("COULD NOT PLACE ON THE MAP (check the location yourself)")
+        for item in unplaced:
+            card(item, "Address not found by the geocoder")
+    problems = [msg for ok, msg in status if not ok]
+    check = "".join(f'<li style="color:{"#333" if ok else "#b00020"}">{esc(msg)}</li>' for ok, msg in status)
+    parts.append(f'<table style="font-family:Helvetica,Arial,sans-serif;font-size:15px;width:100%;max-width:640px">'
+                 f'{"".join(rows)}</table>'
+                 f'<p style="font-family:Helvetica,Arial,sans-serif;font-size:13px"><b>Source check</b></p>'
+                 f'<ul style="font-family:Helvetica,Arial,sans-serif;font-size:13px">{check}</ul>'
+                 f'<p style="font-family:Helvetica,Arial,sans-serif;font-size:12px;color:#666">'
+                 f'Filters: {BEDROOMS} bedroom, ${MAX_RENT:,} or less, north of North Ave, '
+                 f'{MAX_WALK_MINUTES} min walk to the Brown Line or Metra.</p>')
+    text.append("SOURCE CHECK\n" + "\n".join(("  " if ok else "  PROBLEM: ") + msg for ok, msg in status))
+    count = len(placed) + len(unplaced)
+    if count:
+        subject = f"{count} new apartment{'s' if count != 1 else ''} near the Brown Line / Metra"
+    elif problems:
+        subject = "Apartment finder: a source needs attention"
+    else:
+        subject = "Apartment finder: nothing new today"
+    return subject, "\n\n".join(text), "".join(parts), bool(problems)
+
+
+def send_email(creds, subject, text, html_body):
+    msg = EmailMessage()
+    msg["Subject"] = subject
+    msg["From"] = creds["address"]
+    msg["To"] = creds.get("send_to") or creds["address"]
+    msg.set_content(text)
+    msg.add_alternative(html_body, subtype="html")
+    with smtplib.SMTP_SSL("smtp.gmail.com", 465) as server:
+        server.login(creds["address"], creds["app_password"])
+        server.send_message(msg)
+
+
+# ----------------------------------------------------------------------------
+# State, setup, scheduling
+# ----------------------------------------------------------------------------
+def load_state():
+    if STATE_FILE.exists():
+        state = json.loads(STATE_FILE.read_text())
+    else:
+        state = {}
+    state.setdefault("seen", {})
+    state.setdefault("geocode", {})
+    return state
+
+
+def save_state(state):
+    HOME.mkdir(parents=True, exist_ok=True)
+    STATE_FILE.write_text(json.dumps(state, indent=1))
+
+
+def setup():
+    HOME.mkdir(parents=True, exist_ok=True)
+    print("Gmail needs an app password (16 letters), not your normal password.")
+    print("Create one at https://myaccount.google.com/apppasswords (2-Step Verification must be on).\n")
+    address = input("Gmail address that receives the alert emails: ").strip()
+    password = getpass.getpass("App password (hidden as you type): ").replace(" ", "")
+    send_to = input(f"Send the digest to [{address}]: ").strip() or address
+    CRED_FILE.write_text(json.dumps({"address": address, "app_password": password, "send_to": send_to}))
+    os.chmod(CRED_FILE, 0o600)
+    print(f"\nSaved to {CRED_FILE} (readable only by you). Try: python3 {Path(__file__).name} --dry-run")
+
+
+def install_schedule():
+    if sys.platform == "darwin":
+        return install_schedule_mac()
+    if sys.platform.startswith("linux"):
+        return install_schedule_linux()
+    sys.exit("Scheduling is only built in for macOS and Linux.")
+
+
+def install_schedule_linux():
+    """A systemd timer: runs daily, and catches up after boot if the machine was off."""
+    unit_dir = Path.home() / ".config" / "systemd" / "user"
+    unit_dir.mkdir(parents=True, exist_ok=True)
+    HOME.mkdir(parents=True, exist_ok=True)
+    script = Path(__file__).resolve()
+    (unit_dir / "apartment-finder.service").write_text(
+        "[Unit]\nDescription=Apartment finder\nWants=network-online.target\n"
+        "After=network-online.target\n\n"
+        "[Service]\nType=oneshot\n"
+        f"WorkingDirectory={script.parent}\n"
+        f"ExecStart={sys.executable} {script}\n"
+        f"StandardOutput=append:{HOME / 'run.log'}\nStandardError=append:{HOME / 'run.log'}\n")
+    (unit_dir / "apartment-finder.timer").write_text(
+        "[Unit]\nDescription=Run the apartment finder daily\n\n"
+        f"[Timer]\nOnCalendar=*-*-* {RUN_HOUR:02d}:{RUN_MINUTE:02d}:00\nPersistent=true\n\n"
+        "[Install]\nWantedBy=timers.target\n")
+    problems = []
+    for cmd in (["systemctl", "--user", "daemon-reload"],
+                ["systemctl", "--user", "enable", "--now", "apartment-finder.timer"],
+                ["loginctl", "enable-linger", getpass.getuser()]):
+        done = subprocess.run(cmd, capture_output=True, text=True)
+        if done.returncode:
+            problems.append(f"{' '.join(cmd)}: {done.stderr.strip()}")
+    if problems:
+        print("Schedule files written, but these steps reported a problem:")
+        for line in problems:
+            print("  " + line)
+        return
+    print(f"Scheduled daily at {RUN_HOUR}:{RUN_MINUTE:02d}. If the computer is off then, it runs "
+          "shortly after the next start-up.")
+    print("Check it:   systemctl --user list-timers apartment-finder.timer")
+    print(f"Log:        {HOME / 'run.log'}")
+    print("Turn off:   systemctl --user disable --now apartment-finder.timer")
+
+
+def install_schedule_mac():
+    label = "local.apartmentfinder"
+    plist = Path.home() / "Library" / "LaunchAgents" / f"{label}.plist"
+    HOME.mkdir(parents=True, exist_ok=True)
+    plist.parent.mkdir(parents=True, exist_ok=True)
+    plist.write_bytes(plistlib.dumps({
+        "Label": label,
+        "ProgramArguments": [sys.executable, str(Path(__file__).resolve())],
+        "StartCalendarInterval": {"Hour": RUN_HOUR, "Minute": RUN_MINUTE},
+        "StandardOutPath": str(HOME / "run.log"),
+        "StandardErrorPath": str(HOME / "run.log"),
+    }))
+    subprocess.run(["launchctl", "unload", str(plist)], capture_output=True)
+    done = subprocess.run(["launchctl", "load", "-w", str(plist)], capture_output=True, text=True)
+    if done.returncode:
+        print(f"Wrote {plist} but launchctl reported: {done.stderr.strip()}")
+    else:
+        print(f"Scheduled daily at {RUN_HOUR}:{RUN_MINUTE:02d}. If the Mac is asleep then, it runs on wake.")
+        print(f"Log: {HOME / 'run.log'}   To remove: launchctl unload {plist}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Email a digest of new apartments near transit.")
+    parser.add_argument("--setup", action="store_true", help="save Gmail details")
+    parser.add_argument("--dry-run", action="store_true", help="save the digest to a file; send nothing")
+    parser.add_argument("--debug", action="store_true", help="save raw pages and emails for troubleshooting")
+    parser.add_argument("--install-schedule", action="store_true", help="run daily (macOS or Linux)")
+    parser.add_argument("--explain", action="store_true", help="show why each listing was kept or dropped")
+    args = parser.parse_args()
+    global EXPLAIN
+    EXPLAIN = args.explain
+    if args.setup:
+        return setup()
+    if args.install_schedule:
+        return install_schedule()
+
+    if os.environ.get("GMAIL_ADDRESS") and os.environ.get("GMAIL_APP_PASSWORD"):
+        creds = {"address": os.environ["GMAIL_ADDRESS"],          # e.g. GitHub Actions secrets
+                 "app_password": os.environ["GMAIL_APP_PASSWORD"].replace(" ", ""),
+                 "send_to": os.environ.get("DIGEST_TO") or os.environ["GMAIL_ADDRESS"]}
+    else:
+        creds = json.loads(CRED_FILE.read_text()) if CRED_FILE.exists() else None
+    state = load_state()
+    if not wait_for_network():
+        print("No network connection after 5 minutes; trying anyway.")
+    listings, status = fetch_domu(args.debug)
+    if creds:
+        more, more_status = fetch_alert_emails(creds, args.debug)
+        listings += more
+        status += more_status
+    else:
+        status.append((False, "Gmail: not set up yet (run with --setup)"))
+
+    placed, unplaced = select(listings, state)
+    subject, text, html_body, problems = build_digest(placed, unplaced, status)
+    print(f"[{datetime.now():%Y-%m-%d %H:%M}] {subject}")
+    print(text)
+
+    if args.dry_run:
+        out = HOME / "digest_preview.html"
+        HOME.mkdir(parents=True, exist_ok=True)
+        out.write_text(f"<h2>{html.escape(subject)}</h2>{html_body}", encoding="utf-8")
+        save_state({**load_state(), "geocode": state["geocode"]})   # keep lookups, not 'seen'
+        print(f"\nDry run: nothing sent. Preview saved to {out}")
+        return
+    if not creds:
+        sys.exit("Run --setup first so the digest can be emailed.")
+    if placed or unplaced or problems or SEND_WHEN_NOTHING_NEW:
+        send_email(creds, subject, text, html_body)
+        print("Digest sent.")
+    today = date.today().isoformat()
+    for item in placed + unplaced:
+        state["seen"][f"{item.key}|{item.price}"] = today
+    save_state(state)
+
+
+if __name__ == "__main__":
+    main()
