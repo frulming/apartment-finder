@@ -1,0 +1,48 @@
+name: Apartment finder
+
+on:
+  schedule:
+    # GitHub uses UTC. 13:17 UTC is 7:17 am in Chicago in winter, 8:17 am in summer.
+    - cron: "17 13 * * *"
+  workflow_dispatch:      # adds a "Run workflow" button for running it by hand
+
+permissions:
+  contents: write         # lets the run save the list of listings already emailed
+
+concurrency: apartment-finder
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Get the project files
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install the libraries and the headless browser
+        run: |
+          pip install requests beautifulsoup4 playwright
+          python -m playwright install --with-deps chromium
+
+      - name: Find apartments and send the digest
+        env:
+          GMAIL_ADDRESS: ${{ secrets.GMAIL_ADDRESS }}
+          GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
+          APARTMENT_FINDER_HOME: ${{ github.workspace }}/state
+          TZ: America/Chicago
+        run: python apartment_finder.py
+
+      - name: Save the list of listings already emailed
+        run: |
+          if [ -f state/state.json ]; then
+            git config user.name "apartment-finder"
+            git config user.email "apartment-finder@users.noreply.github.com"
+            git add state/state.json
+            git diff --cached --quiet || git commit -m "Update listings already emailed"
+            git push
+          fi
