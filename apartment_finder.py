@@ -52,7 +52,7 @@ NEAR_MISS_MINUTES = 2      # also show listings up to this much over, marked "ju
 MIN_LATITUDE = 41.9104     # North Ave (1600 N): nothing south of this counts as north side
 WALK_MINUTES_PER_MILE = 20  # 3 mph
 LOOKBACK_DAYS = 3          # how far back to read alert emails
-SEND_WHEN_NOTHING_NEW = False
+SEND_WHEN_NOTHING_NEW = True
 RUN_HOUR, RUN_MINUTE = 8, 0  # used by --install-schedule
 
 # Domu shows about 21 results per page, so the tool reads each north side
