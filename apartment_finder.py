@@ -3,7 +3,10 @@
 
 Sources
   1. Domu neighbourhood pages, read with a headless browser.
-  2. Saved-search alert emails (Zillow, Redfin, Apartments.com, Domu) read from Gmail.
+  2. Saved-search alert emails (Zillow, Redfin, Apartments.com, Domu, Craigslist,
+     Zumper) read from Gmail.
+
+On GitHub Actions it also rewrites the project's README.md as a results dashboard.
 
 Every listing is filtered by rent and bedrooms, placed on the map, measured against
 the nearest Brown Line / north side Metra station, deduplicated across sources and
@@ -74,6 +77,8 @@ ALERT_SENDERS = {
     "redfin.com": "Redfin",
     "apartments.com": "Apartments.com",
     "domu.com": "Domu",
+    "craigslist.org": "Craigslist",
+    "zumper.com": "Zumper",
 }
 
 # name, line, latitude, longitude
@@ -703,6 +708,95 @@ def build_digest(placed, unplaced, status):
     return subject, "\n\n".join(text), "".join(parts), bool(problems)
 
 
+# ----------------------------------------------------------------------------
+# Dashboard (README.md, shown on the GitHub project's front page)
+# ----------------------------------------------------------------------------
+RUNS_KEPT = 90
+
+
+def record_run(state, placed, unplaced, status, subject):
+    """Remember this run and the details of each new listing, for the dashboard."""
+    today = date.today().isoformat()
+    details = state.setdefault("listings", {})
+    for item in placed + unplaced:
+        details[f"{item.key}|{item.price}"] = {
+            "date": today, "address": item.address, "price": item.price,
+            "beds": beds_label(item.beds), "station": item.station,
+            "walk": round(item.walk_min) if item.walk_min is not None else None,
+            "links": item.links, "notes": item.notes}
+    runs = state.setdefault("runs", [])
+    runs.insert(0, {"time": datetime.now().strftime("%Y-%m-%d %H:%M"),
+                    "new": len(placed) + len(unplaced), "subject": subject,
+                    "status": [[ok, msg] for ok, msg in status]})
+    del runs[RUNS_KEPT:]
+
+
+def _md(text):
+    return str(text).replace("|", "\\|").replace("\n", " ")
+
+
+def _row(key, d, coords=None):
+    """One table row for a listing; older listings only have their address key and rent."""
+    addr_key, _, price = key.rpartition("|")
+    if d:
+        walk = f"{d['walk']} min to {d['station']}" if d.get("walk") is not None else "not placed on map"
+        links = " · ".join(f"[{_md(src)}](<{url}>)" for src, url in d.get("links", {}).items())
+        notes = "; ".join(d.get("notes", []))
+        return (f"| {d['date']} | ${d['price']:,} | {_md(d.get('beds') or '?')} | {_md(d['address'])} "
+                f"| {_md(walk)} | {links or '–'} | {_md(notes) or '–'} |")
+    address = (f"Domu listing #{addr_key.split()[1]}" if addr_key.startswith("domu ")
+               else addr_key.title())
+    walk = "–"
+    if coords:                         # older listings: work the walk out from the saved map position
+        minutes, station = nearest_station(*coords)
+        walk = f"{round(minutes)} min to {station}"
+    return f"| {{date}} | ${int(price):,} | 1 bed | {_md(address)} | {_md(walk)} | – | – |"
+
+
+def write_dashboard(state, path):
+    runs, details = state.get("runs", []), state.get("listings", {})
+    filters = (f"{BEDROOMS} bedroom, ${MAX_RENT:,} or less, north of North Ave, "
+               f"{MAX_WALK_MINUTES}-minute walk to the Brown Line or Metra")
+    out = ["# Apartment finder", "",
+           f"Daily results for: {filters}. This page is rewritten after every run.", ""]
+    if runs:
+        last = runs[0]
+        when = datetime.strptime(last["time"], "%Y-%m-%d %H:%M")
+        problems = [msg for ok, msg in last["status"] if not ok]
+        health = ("all sources OK" if not problems else
+                  f"{len(problems)} source problem{'s' if len(problems) > 1 else ''}")
+        out += [f"**Last run:** {when:%a %b %-d, %Y at %-I:%M %p}: {_md(last['subject'])} ({health})", ""]
+
+        run_day = last["time"][:10]
+        todays = [(k, d) for k, d in details.items() if d["date"] == run_day]
+        out += [f"## New on {when:%b %-d}", ""]
+        if todays:
+            out += ["| Found | Rent | Beds | Address | Walk | Links | Notes |",
+                    "|---|---|---|---|---|---|---|"]
+            out += [_row(k, d) for k, d in sorted(todays, key=lambda kd: kd[1]["price"])]
+        else:
+            out += ["Nothing new matched your filters on this day."]
+        out += ["", "## Source check (last run)", "", "| | Source | Result |", "|---|---|---|"]
+        for ok, msg in last["status"]:
+            source, _, result = msg.partition(": ")
+            out.append(f"| {'OK' if ok else '**Problem**'} | {_md(source)} | {_md(result)} |")
+        out += ["", "## Recent runs", "", "| Date | New listings | Result |", "|---|---|---|"]
+        for run in runs[:14]:
+            t = datetime.strptime(run["time"], "%Y-%m-%d %H:%M")
+            bad = [m.split(":")[0] for ok, m in run["status"] if not ok]
+            result = "all sources OK" if not bad else "problem: " + ", ".join(bad)
+            out.append(f"| {t:%a %b %-d, %-I:%M %p} | {run['new']} | {_md(result)} |")
+    out += ["", "## Every listing found", "",
+            "| Found | Rent | Beds | Address | Walk | Links | Notes |", "|---|---|---|---|---|---|---|"]
+    seen = sorted(state.get("seen", {}).items(), key=lambda kv: kv[1], reverse=True)
+    for key, day in seen:
+        coords = state.get("geocode", {}).get(key.rpartition("|")[0])
+        out.append(_row(key, details.get(key), coords).replace("{date}", day))
+    if not seen:
+        out.append("| – | – | – | Nothing yet | – | – | – |")
+    Path(path).write_text("\n".join(out) + "\n", encoding="utf-8")
+
+
 def send_email(creds, subject, text, html_body):
     msg = EmailMessage()
     msg["Subject"] = subject
@@ -862,7 +956,11 @@ def main():
     today = date.today().isoformat()
     for item in placed + unplaced:
         state["seen"][f"{item.key}|{item.price}"] = today
+    record_run(state, placed, unplaced, status, subject)
     save_state(state)
+    if os.environ.get("GITHUB_ACTIONS") == "true":          # dashboard on the project page
+        write_dashboard(state, Path(os.environ.get("GITHUB_WORKSPACE", ".")) / "README.md")
+        print("Dashboard updated.")
 
 
 if __name__ == "__main__":
