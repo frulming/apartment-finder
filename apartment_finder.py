@@ -797,6 +797,139 @@ def write_dashboard(state, path):
     Path(path).write_text("\n".join(out) + "\n", encoding="utf-8")
 
 
+# ----------------------------------------------------------------------------
+# Web page (published with GitHub Pages)
+# ----------------------------------------------------------------------------
+SITE_CSS = """
+:root{--bg:#f6f5f1;--card:#fff;--ink:#1d1d1b;--muted:#6b6a64;--line:#e4e2da;--brown:#7a4a1e;
+--ok:#2f7d4f;--bad:#b3261e;--warn:#9a5b00;--chip:#efe9df}
+@media (prefers-color-scheme:dark){:root{--bg:#141412;--card:#1e1d1b;--ink:#ecebe6;--muted:#a3a19a;
+--line:#34322e;--brown:#d9a066;--ok:#6cc58f;--bad:#f2867d;--warn:#e3a94b;--chip:#2b2925}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);
+font:16px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}
+main{max-width:960px;margin:0 auto;padding:28px 16px 60px}
+h1{font-size:28px;margin:0 0 4px;letter-spacing:-.02em}h2{font-size:18px;margin:34px 0 12px}
+.sub{color:var(--muted);margin:0 0 18px}
+.status{display:flex;gap:12px;align-items:center;flex-wrap:wrap;background:var(--card);
+border:1px solid var(--line);border-radius:12px;padding:14px 16px}
+.dot{width:12px;height:12px;border-radius:50%;flex:none}.dot.ok{background:var(--ok)}.dot.bad{background:var(--bad)}
+.status b{font-size:17px}.status span{color:var(--muted)}
+.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:12px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px 16px}
+.price{font-size:22px;font-weight:700}.addr{font-weight:600;margin:2px 0 6px}
+.walk{color:var(--brown);font-weight:600}.note{color:var(--warn);font-size:14px;margin-top:6px}
+.links{margin-top:8px;display:flex;gap:6px;flex-wrap:wrap}
+.links a,.chip{font-size:13px;text-decoration:none;background:var(--chip);color:var(--ink);
+padding:3px 9px;border-radius:999px}.links a:hover{text-decoration:underline}
+.empty{color:var(--muted);background:var(--card);border:1px dashed var(--line);border-radius:12px;padding:16px}
+table{width:100%;border-collapse:collapse;background:var(--card);border:1px solid var(--line);
+border-radius:12px;overflow:hidden;font-size:14px}
+th,td{text-align:left;padding:9px 12px;border-bottom:1px solid var(--line);vertical-align:top}
+th{color:var(--muted);font-weight:600;font-size:13px}tr:last-child td{border-bottom:0}
+td.num{white-space:nowrap;font-variant-numeric:tabular-nums}
+.okt{color:var(--ok);font-weight:600}.badt{color:var(--bad);font-weight:600}
+.wrap{overflow-x:auto}footer{color:var(--muted);font-size:13px;margin-top:36px}
+a{color:var(--brown)}
+@media (max-width:600px){.hide-sm{display:none}h1{font-size:24px}}
+"""
+
+
+def _site_links(d, address):
+    """Domu links are public pages. Links from alert emails are personal tracking links tied
+    to your accounts, so the public page offers a map search instead of them."""
+    esc = html.escape
+    links = []
+    for src, url in (d or {}).get("links", {}).items():
+        if src == "Domu":
+            links.append(f'<a href="{esc(url)}" target="_blank" rel="noopener">Domu</a>')
+        else:
+            links.append(f'<span class="chip">{esc(src)} (link in your email)</span>')
+    maps = "https://www.google.com/maps/search/?api=1&query=" + requests.utils.quote(f"{address}, Chicago, IL")
+    links.append(f'<a href="{esc(maps)}" target="_blank" rel="noopener">Map</a>')
+    return " ".join(links)
+
+
+def write_site(state, folder):
+    esc = html.escape
+    runs, details = state.get("runs", []), state.get("listings", {})
+    geo = state.get("geocode", {})
+    folder = Path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    body = ['<main><h1>Apartment finder</h1>',
+            f'<p class="sub">New Chicago listings: {BEDROOMS} bedroom, ${MAX_RENT:,} or less, '
+            f'north of North Ave, within a {MAX_WALK_MINUTES}-minute walk of the Brown Line or Metra.</p>']
+    if runs:
+        last = runs[0]
+        when = datetime.strptime(last["time"], "%Y-%m-%d %H:%M")
+        problems = [m for ok, m in last["status"] if not ok]
+        health = ("all sources OK" if not problems else
+                  f"{len(problems)} source problem{'s' if len(problems) > 1 else ''}")
+        body.append(f'<div class="status"><div class="dot {"bad" if problems else "ok"}"></div>'
+                    f'<b>{esc(last["subject"])}</b><span>Last run {when:%a %b %-d at %-I:%M %p} · {health}</span></div>')
+        run_day = last["time"][:10]
+        todays = sorted(((k, d) for k, d in details.items() if d["date"] == run_day),
+                        key=lambda kd: kd[1]["price"])
+        body.append(f'<h2>New on {when:%A, %B %-d}</h2>')
+        if todays:
+            body.append('<div class="cards">')
+            for _, d in todays:
+                walk = (f'{d["walk"]} min walk to {esc(d["station"])}' if d.get("walk") is not None
+                        else "Not placed on the map: check the location")
+                notes = "".join(f'<div class="note">{esc(n)}</div>' for n in d.get("notes", []))
+                body.append(f'<div class="card"><div class="price">${d["price"]:,}</div>'
+                            f'<div class="addr">{esc(d["address"])} · {esc(d.get("beds") or "beds ?")}</div>'
+                            f'<div class="walk">{walk}</div>{notes}'
+                            f'<div class="links">{_site_links(d, d["address"])}</div></div>')
+            body.append('</div>')
+        else:
+            body.append('<div class="empty">Nothing new matched your filters on this run.</div>')
+        body.append('<h2>Sources, last run</h2><div class="wrap"><table><tr><th></th><th>Source</th><th>Result</th></tr>')
+        for ok, msg in last["status"]:
+            source, _, result = msg.partition(": ")
+            mark = '<span class="okt">OK</span>' if ok else '<span class="badt">Problem</span>'
+            body.append(f'<tr><td>{mark}</td><td>{esc(source)}</td><td>{esc(result)}</td></tr>')
+        body.append('</table></div><h2>Recent runs</h2><div class="wrap"><table>'
+                    '<tr><th>When</th><th>New</th><th>Result</th></tr>')
+        for run in runs[:14]:
+            t = datetime.strptime(run["time"], "%Y-%m-%d %H:%M")
+            bad = [m.split(":")[0] for ok, m in run["status"] if not ok]
+            result = ('<span class="okt">All sources OK</span>' if not bad else
+                      '<span class="badt">Problem: ' + esc(", ".join(bad)) + '</span>')
+            body.append(f'<tr><td class="num">{t:%a %b %-d, %-I:%M %p}</td><td class="num">{run["new"]}</td><td>{result}</td></tr>')
+        body.append('</table></div>')
+    body.append('<h2>Every listing found</h2><div class="wrap"><table><tr><th>Found</th><th>Rent</th>'
+                '<th>Address</th><th class="hide-sm">Walk</th><th>Links</th></tr>')
+    seen = sorted(state.get("seen", {}).items(), key=lambda kv: kv[1], reverse=True)
+    for key, day in seen:
+        addr_key, _, price = key.rpartition("|")
+        d = details.get(key)
+        if d:
+            address = d["address"]
+            walk = f'{d["walk"]} min · {d["station"]}' if d.get("walk") is not None else "–"
+        else:
+            address = (f"Domu listing #{addr_key.split()[1]}" if addr_key.startswith("domu ")
+                       else addr_key.title())
+            walk = "–"
+            if geo.get(addr_key):
+                minutes, station = nearest_station(*geo[addr_key])
+                walk = f"{round(minutes)} min · {station}"
+        found = datetime.strptime(day, "%Y-%m-%d")
+        links = _site_links(d, address) if not address.startswith("Domu listing") else ""
+        body.append(f'<tr><td class="num">{found:%b %-d}</td><td class="num">${int(price):,}</td>'
+                    f'<td>{esc(address)}</td><td class="hide-sm">{esc(walk)}</td>'
+                    f'<td><div class="links">{links}</div></td></tr>')
+    if not seen:
+        body.append('<tr><td colspan="5">Nothing yet.</td></tr>')
+    body.append('</table></div><footer>Updated automatically after every daily run. '
+                'Walk times are estimates along the street grid at 3 mph.</footer></main>')
+    page = ('<!doctype html><html lang="en"><head><meta charset="utf-8">'
+            '<meta name="viewport" content="width=device-width,initial-scale=1">'
+            '<meta name="robots" content="noindex">'
+            '<title>Apartment finder</title>'
+            f'<style>{SITE_CSS}</style></head><body>' + "".join(body) + '</body></html>')
+    (folder / "index.html").write_text(page, encoding="utf-8")
+
+
 def send_email(creds, subject, text, html_body):
     msg = EmailMessage()
     msg["Subject"] = subject
@@ -960,7 +1093,8 @@ def main():
     save_state(state)
     if os.environ.get("GITHUB_ACTIONS") == "true":          # dashboard on the project page
         write_dashboard(state, Path(os.environ.get("GITHUB_WORKSPACE", ".")) / "README.md")
-        print("Dashboard updated.")
+        write_site(state, Path(os.environ.get("GITHUB_WORKSPACE", ".")) / "site")
+        print("Dashboard and web page updated.")
 
 
 if __name__ == "__main__":
