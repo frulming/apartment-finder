@@ -883,44 +883,9 @@ def write_site(state, folder):
             body.append('</div>')
         else:
             body.append('<div class="empty">Nothing new matched your filters on this run.</div>')
-        body.append('<h2>Sources, last run</h2><div class="wrap"><table><tr><th></th><th>Source</th><th>Result</th></tr>')
-        for ok, msg in last["status"]:
-            source, _, result = msg.partition(": ")
-            mark = '<span class="okt">OK</span>' if ok else '<span class="badt">Problem</span>'
-            body.append(f'<tr><td>{mark}</td><td>{esc(source)}</td><td>{esc(result)}</td></tr>')
-        body.append('</table></div><h2>Recent runs</h2><div class="wrap"><table>'
-                    '<tr><th>When</th><th>New</th><th>Result</th></tr>')
-        for run in runs[:14]:
-            t = datetime.strptime(run["time"], "%Y-%m-%d %H:%M")
-            bad = [m.split(":")[0] for ok, m in run["status"] if not ok]
-            result = ('<span class="okt">All sources OK</span>' if not bad else
-                      '<span class="badt">Problem: ' + esc(", ".join(bad)) + '</span>')
-            body.append(f'<tr><td class="num">{t:%a %b %-d, %-I:%M %p}</td><td class="num">{run["new"]}</td><td>{result}</td></tr>')
-        body.append('</table></div>')
-    body.append('<h2>Every listing found</h2><div class="wrap"><table><tr><th>Found</th><th>Rent</th>'
-                '<th>Address</th><th class="hide-sm">Walk</th><th>Links</th></tr>')
-    seen = sorted(state.get("seen", {}).items(), key=lambda kv: kv[1], reverse=True)
-    for key, day in seen:
-        addr_key, _, price = key.rpartition("|")
-        d = details.get(key)
-        if d:
-            address = d["address"]
-            walk = f'{d["walk"]} min · {d["station"]}' if d.get("walk") is not None else "–"
-        else:
-            address = (f"Domu listing #{addr_key.split()[1]}" if addr_key.startswith("domu ")
-                       else addr_key.title())
-            walk = "–"
-            if geo.get(addr_key):
-                minutes, station = nearest_station(*geo[addr_key])
-                walk = f"{round(minutes)} min · {station}"
-        found = datetime.strptime(day, "%Y-%m-%d")
-        links = _site_links(d, address) if not address.startswith("Domu listing") else ""
-        body.append(f'<tr><td class="num">{found:%b %-d}</td><td class="num">${int(price):,}</td>'
-                    f'<td>{esc(address)}</td><td class="hide-sm">{esc(walk)}</td>'
-                    f'<td><div class="links">{links}</div></td></tr>')
-    if not seen:
-        body.append('<tr><td colspan="5">Nothing yet.</td></tr>')
-    body.append('</table></div><footer>Updated automatically after every daily run. '
+    else:
+        body.append('<div class="empty">No runs yet.</div>')
+    body.append('<footer>Shows the listings found on the day of the latest run. '
                 'Walk times are estimates along the street grid at 3 mph.</footer></main>')
     page = ('<!doctype html><html lang="en"><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width,initial-scale=1">'
