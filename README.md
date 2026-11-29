@@ -2,12 +2,13 @@
 
 Daily results for: 1 bedroom, $1,500 or less, north of North Ave, 10-minute walk to the Brown Line or Metra. This page is rewritten after every run.
 
-**Last run:** Sun Nov 29, 2026 at 6:50 AM: Apartment finder: nothing new today (all sources OK)
+**Last run:** Sun Nov 29, 2026 at 3:19 PM: 1 new apartment near the Brown Line / Metra (all sources OK)
 
 ## New on Nov 29
 
 | Found | Rent | Beds | Address | Walk | Links | Notes |
 |---|---|---|---|---|---|---|
+| 2026-11-29 | $1,375 | 1 bed | 3643 N Pulaski Rd #G, 60641 | 10 min to Irving Park (Metra UP-NW) | [Domu](<https://www.domu.com/chicago/northwest-side/irving-park/3643-n-pulaski-rd-g-chicago-il-60641-4>) | – |
 | 2026-11-29 | $1,400 | 1 bed | 4144 N Keystone Ave | 6 min to Irving Park (Metra UP-NW) | [Zillow](<https://click.mail.zillow.com/f/a/PkLzomBu7cg5jxFcXQ3LIg~~/AAAAARA~/_JCm48vXn59hoJp04FEhvJ9PYummRBHPFetkacyUguboswKPHlg3pGUe4n0qOLs-Glk-S7S4rzlU2PERlZqLBOWtmQA1gzOKPdPPCCPdXfA5OHpHMvNLnCAnPtYOV9oMkANIH8ivy5Mk6tC3Tupy-w~~?target=https%3A%2F%2Fwww.zillow.com%2Fhomedetails%2F465924332_zpid%2F%3Frtoken%3Da82d4210-0595-426c-ae4e-2a594053bfc0%257EX1-ZU18tigyw2t1ekp_3l8b5%26utm_campaign%3Demo-homerecs-email-rental%26utm_source%3Demail%26utm_term%3Durn%3Amsg%3A20261129073843b4e11cef84c4566b%26utm_medium%3Demail%26utm_content%3Dforrentaddress-_rid-PMZocd4jJvSfbZvcEoQabt_>) | – |
 | 2026-11-29 | $1,495 | 1 bed | 3922 N Milwaukee Ave | 9 min to Grayland (Metra MD-N) | [Zillow](<https://click.mail.zillow.com/f/a/RYhYJm5nkJHCRzAak-wJPw~~/AAAAARA~/_JCm48vXn59hoJp04FEhvJ9PYummRBHPFetkacyUguboswKPHlg3pGUe4n0qOLs-Glk-S7S4rzlU2PERlZqLBOWtmQA1gzOKPdPPCCPdXfA5OHpHMvNLnCAnPtYOV9oMkANIH8ivy5Mk6tC3Tupy-w~~?target=https%3A%2F%2Fwww.zillow.com%2Fapartments%2Fchicago-il%2F3922-north-milwaukee-avenue%2FCvLkzY%2F%3Frtoken%3Da82d4210-0595-426c-ae4e-2a594053bfc0%257EX1-ZU18tigyw2t1ekp_3l8b5%26utm_campaign%3Demo-homerecs-email-rental%26utm_source%3Demail%26utm_term%3Durn%3Amsg%3A20261129073843b4e11cef84c4566b%26utm_medium%3Demail%26utm_content%3Dforrentaddress>) | – |
 
@@ -15,7 +16,7 @@ Daily results for: 1 bedroom, $1,500 or less, north of North Ave, 10-minute walk
 
 | | Source | Result |
 |---|---|---|
-| OK | Domu | 164 listings read from 22 neighbourhood pages |
+| OK | Domu | 163 listings read from 22 neighbourhood pages |
 | OK | Zillow | 6 emails, 32 listings read |
 | OK | Redfin | no alert emails in the last 3 days |
 | OK | Apartments.com | no alert emails in the last 3 days |
@@ -28,6 +29,7 @@ Daily results for: 1 bedroom, $1,500 or less, north of North Ave, 10-minute walk
 
 | Date | New listings | Result |
 |---|---|---|
+| Sun Nov 29, 3:19 PM | 1 | all sources OK |
 | Sun Nov 29, 6:50 AM | 0 | all sources OK |
 | Sun Nov 29, 6:35 AM | 0 | all sources OK |
 | Sun Nov 29, 6:23 AM | 0 | all sources OK |
@@ -40,6 +42,7 @@ Daily results for: 1 bedroom, $1,500 or less, north of North Ave, 10-minute walk
 |---|---|---|---|---|---|---|
 | 2026-11-29 | $1,400 | 1 bed | 4144 N Keystone Ave | 6 min to Irving Park (Metra UP-NW) | [Zillow](<https://click.mail.zillow.com/f/a/PkLzomBu7cg5jxFcXQ3LIg~~/AAAAARA~/_JCm48vXn59hoJp04FEhvJ9PYummRBHPFetkacyUguboswKPHlg3pGUe4n0qOLs-Glk-S7S4rzlU2PERlZqLBOWtmQA1gzOKPdPPCCPdXfA5OHpHMvNLnCAnPtYOV9oMkANIH8ivy5Mk6tC3Tupy-w~~?target=https%3A%2F%2Fwww.zillow.com%2Fhomedetails%2F465924332_zpid%2F%3Frtoken%3Da82d4210-0595-426c-ae4e-2a594053bfc0%257EX1-ZU18tigyw2t1ekp_3l8b5%26utm_campaign%3Demo-homerecs-email-rental%26utm_source%3Demail%26utm_term%3Durn%3Amsg%3A20261129073843b4e11cef84c4566b%26utm_medium%3Demail%26utm_content%3Dforrentaddress-_rid-PMZocd4jJvSfbZvcEoQabt_>) | – |
 | 2026-11-29 | $1,495 | 1 bed | 3922 N Milwaukee Ave | 9 min to Grayland (Metra MD-N) | [Zillow](<https://click.mail.zillow.com/f/a/RYhYJm5nkJHCRzAak-wJPw~~/AAAAARA~/_JCm48vXn59hoJp04FEhvJ9PYummRBHPFetkacyUguboswKPHlg3pGUe4n0qOLs-Glk-S7S4rzlU2PERlZqLBOWtmQA1gzOKPdPPCCPdXfA5OHpHMvNLnCAnPtYOV9oMkANIH8ivy5Mk6tC3Tupy-w~~?target=https%3A%2F%2Fwww.zillow.com%2Fapartments%2Fchicago-il%2F3922-north-milwaukee-avenue%2FCvLkzY%2F%3Frtoken%3Da82d4210-0595-426c-ae4e-2a594053bfc0%257EX1-ZU18tigyw2t1ekp_3l8b5%26utm_campaign%3Demo-homerecs-email-rental%26utm_source%3Demail%26utm_term%3Durn%3Amsg%3A20261129073843b4e11cef84c4566b%26utm_medium%3Demail%26utm_content%3Dforrentaddress>) | – |
+| 2026-11-29 | $1,375 | 1 bed | 3643 N Pulaski Rd #G, 60641 | 10 min to Irving Park (Metra UP-NW) | [Domu](<https://www.domu.com/chicago/northwest-side/irving-park/3643-n-pulaski-rd-g-chicago-il-60641-4>) | – |
 | 2026-11-28 | $1,475 | 1 bed | 3170 W Eastwood | 1 min to Kedzie (Brown Line) | – | – |
 | 2026-11-28 | $1,495 | 1 bed | 3344 W Ainslie | 4 min to Kimball (Brown Line) | – | – |
 | 2026-11-27 | $1,300 | 1 bed | 4730 W Addison | 9 min to Grayland (Metra MD-N) | – | – |

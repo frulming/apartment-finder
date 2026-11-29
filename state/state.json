@@ -31,7 +31,8 @@
   "3170 w eastwood|1475": "2026-11-28",
   "3344 w ainslie|1495": "2026-11-28",
   "4144 n keystone|1400": "2026-11-29",
-  "3922 n milwaukee|1495": "2026-11-29"
+  "3922 n milwaukee|1495": "2026-11-29",
+  "3643 n pulaski|1375": "2026-11-29"
  },
  "geocode": {
   "5037 n western": [
@@ -230,9 +231,77 @@
     "Zillow": "https://click.mail.zillow.com/f/a/RYhYJm5nkJHCRzAak-wJPw~~/AAAAARA~/_JCm48vXn59hoJp04FEhvJ9PYummRBHPFetkacyUguboswKPHlg3pGUe4n0qOLs-Glk-S7S4rzlU2PERlZqLBOWtmQA1gzOKPdPPCCPdXfA5OHpHMvNLnCAnPtYOV9oMkANIH8ivy5Mk6tC3Tupy-w~~?target=https%3A%2F%2Fwww.zillow.com%2Fapartments%2Fchicago-il%2F3922-north-milwaukee-avenue%2FCvLkzY%2F%3Frtoken%3Da82d4210-0595-426c-ae4e-2a594053bfc0%257EX1-ZU18tigyw2t1ekp_3l8b5%26utm_campaign%3Demo-homerecs-email-rental%26utm_source%3Demail%26utm_term%3Durn%3Amsg%3A20261129073843b4e11cef84c4566b%26utm_medium%3Demail%26utm_content%3Dforrentaddress"
    },
    "notes": []
+  },
+  "3643 n pulaski|1375": {
+   "date": "2026-11-29",
+   "address": "3643 N Pulaski Rd #G, 60641",
+   "price": 1375,
+   "beds": "1 bed",
+   "station": "Irving Park (Metra UP-NW)",
+   "walk": 10,
+   "links": {
+    "Domu": "https://www.domu.com/chicago/northwest-side/irving-park/3643-n-pulaski-rd-g-chicago-il-60641-4"
+   },
+   "notes": [],
+   "lat": 41.9476177,
+   "lon": -87.7270599,
+   "hood": "Irving Park",
+   "crime": {
+    "area": "Irving Park",
+    "violent": [
+     "58%",
+     "below"
+    ],
+    "property": [
+     "50%",
+     "below"
+    ]
+   },
+   "public_links": {
+    "Domu": "https://www.domu.com/chicago/northwest-side/irving-park/3643-n-pulaski-rd-g-chicago-il-60641-4"
+   }
   }
  },
  "runs": [
+  {
+   "time": "2026-11-29 15:19",
+   "new": 1,
+   "subject": "1 new apartment near the Brown Line / Metra",
+   "status": [
+    [
+     true,
+     "Domu: 163 listings read from 22 neighbourhood pages"
+    ],
+    [
+     true,
+     "Zillow: 6 emails, 32 listings read"
+    ],
+    [
+     true,
+     "Redfin: no alert emails in the last 3 days"
+    ],
+    [
+     true,
+     "Apartments.com: no alert emails in the last 3 days"
+    ],
+    [
+     true,
+     "Domu: no alert emails in the last 3 days"
+    ],
+    [
+     true,
+     "Craigslist: no alert emails in the last 3 days"
+    ],
+    [
+     true,
+     "Zumper: no alert emails in the last 3 days"
+    ],
+    [
+     true,
+     "Crime data: past 12 months for 77 community areas"
+    ]
+   ]
+  },
   {
    "time": "2026-11-29 06:50",
    "new": 0,
