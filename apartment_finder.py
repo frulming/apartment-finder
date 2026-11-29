@@ -712,6 +712,44 @@ def build_digest(placed, unplaced, status):
 # Dashboard (README.md, shown on the GitHub project's front page)
 # ----------------------------------------------------------------------------
 RUNS_KEPT = 90
+TRACKING_HOST_RE = re.compile(r"^(click|clicks|e|em|email|mail|link|links|trk|track|t|go|url\d*)\.|"
+                              r"sendgrid|mailchimp|list-manage|ct\.sendgrid|awstrack", re.I)
+
+
+def public_link(url):
+    """Turn a personal email tracking link into the plain listing page, or None.
+
+    Alert-email links go through a click tracker and carry tokens tied to your account,
+    so they are never published as-is. The real listing address is taken from inside the
+    link where possible, otherwise by following the redirect once; any query string
+    (where tokens live) is removed."""
+    from urllib.parse import parse_qs, unquote, urlsplit, urlunsplit
+    if not url:
+        return None
+    for _ in range(4):                     # unwrap links nested inside other links
+        zpid = re.search(r"(\d{5,})_zpid", unquote(unquote(url)))
+        if zpid and "zillow" in unquote(url).lower():
+            return f"https://www.zillow.com/homedetails/{zpid.group(1)}_zpid/"
+        query = parse_qs(urlsplit(url).query)
+        inner = next((v[0] for v in query.values() if v and v[0].startswith("http")), None)
+        if not inner or inner == url:
+            break
+        url = inner
+    if TRACKING_HOST_RE.search(urlsplit(url).netloc):
+        try:
+            resp = requests.get(url, allow_redirects=True, timeout=15, stream=True,
+                                headers={"User-Agent": USER_AGENT})
+            url = resp.url
+            resp.close()
+        except requests.RequestException:
+            return None
+        zpid = re.search(r"(\d{5,})_zpid", url)
+        if zpid:
+            return f"https://www.zillow.com/homedetails/{zpid.group(1)}_zpid/"
+    parts = urlsplit(url)
+    if parts.scheme not in ("http", "https") or TRACKING_HOST_RE.search(parts.netloc):
+        return None
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, "", ""))
 
 
 def record_run(state, placed, unplaced, status, subject):
@@ -723,7 +761,8 @@ def record_run(state, placed, unplaced, status, subject):
             "date": today, "address": item.address, "price": item.price,
             "beds": beds_label(item.beds), "station": item.station,
             "walk": round(item.walk_min) if item.walk_min is not None else None,
-            "links": item.links, "notes": item.notes}
+            "links": item.links, "notes": item.notes,
+            "public_links": {src: public_link(url) for src, url in item.links.items()}}
     runs = state.setdefault("runs", [])
     runs.insert(0, {"time": datetime.now().strftime("%Y-%m-%d %H:%M"),
                     "new": len(placed) + len(unplaced), "subject": subject,
@@ -839,9 +878,13 @@ def _site_links(d, address):
     to your accounts, so the public page offers a map search instead of them."""
     esc = html.escape
     links = []
+    public = (d or {}).get("public_links")
+    if d and public is None:               # listings saved before clean links existed
+        public = d["public_links"] = {src: public_link(u) for src, u in d.get("links", {}).items()}
     for src, url in (d or {}).get("links", {}).items():
-        if src == "Domu":
-            links.append(f'<a href="{esc(url)}" target="_blank" rel="noopener">Domu</a>')
+        clean = url if src == "Domu" else public.get(src)
+        if clean:
+            links.append(f'<a href="{esc(clean)}" target="_blank" rel="noopener">{esc(src)}</a>')
         else:
             links.append(f'<span class="chip">{esc(src)} (link in your email)</span>')
     maps = "https://www.google.com/maps/search/?api=1&query=" + requests.utils.quote(f"{address}, Chicago, IL")
