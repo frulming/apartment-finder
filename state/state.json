@@ -234,6 +234,41 @@
  },
  "runs": [
   {
+   "time": "2026-11-29 06:23",
+   "new": 0,
+   "subject": "Apartment finder: nothing new today",
+   "status": [
+    [
+     true,
+     "Domu: 164 listings read from 22 neighbourhood pages"
+    ],
+    [
+     true,
+     "Zillow: 6 emails, 32 listings read"
+    ],
+    [
+     true,
+     "Redfin: no alert emails in the last 3 days"
+    ],
+    [
+     true,
+     "Apartments.com: no alert emails in the last 3 days"
+    ],
+    [
+     true,
+     "Domu: no alert emails in the last 3 days"
+    ],
+    [
+     true,
+     "Craigslist: no alert emails in the last 3 days"
+    ],
+    [
+     true,
+     "Zumper: no alert emails in the last 3 days"
+    ]
+   ]
+  },
+  {
    "time": "2026-11-29 06:16",
    "new": 0,
    "subject": "Apartment finder: nothing new today",
