@@ -8,6 +8,8 @@ on:
 
 permissions:
   contents: write         # lets the run save the list of listings already emailed
+  pages: write            # lets the run publish the web page
+  id-token: write
 
 concurrency: apartment-finder
 
@@ -15,6 +17,9 @@ jobs:
   run:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - name: Get the project files
         uses: actions/checkout@v4
@@ -46,3 +51,12 @@ jobs:
             git diff --cached --quiet || git commit -m "Update listings already emailed"
             git push
           fi
+
+      - name: Prepare the web page
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+      - name: Publish the web page
+        id: deployment
+        uses: actions/deploy-pages@v4
