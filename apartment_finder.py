@@ -669,13 +669,18 @@ def build_digest(placed, unplaced, status):
     def card(item, where):
         links = " · ".join(f'<a href="{esc(u)}">{esc(s)}</a>' for s, u in item.links.items())
         note = f'<br><span style="color:#a15c00">{esc("; ".join(item.notes))}</span>' if item.notes else ""
+        crime = crime_for(item.lat, item.lon)
+        if crime:
+            note += f'<br><span style="color:#555;font-size:13px">{esc(crime_text(crime))}</span>'
         rows.append(
             f'<tr><td style="padding:10px 0;border-bottom:1px solid #ddd">'
             f'<b>${item.price:,}</b> · {esc(beds_label(item.beds) or "beds ?")} · {esc(item.address)}'
+            f'{" · " + esc(neighborhood(item.lat, item.lon)) if neighborhood(item.lat, item.lon) else ""}'
             f'<br>{esc(where)}<br>{links}{note}</td></tr>')
         text.append(f"${item.price:,}  {beds_label(item.beds)}  {item.address}\n  {where}\n  "
                     + "\n  ".join(f"{s}: {u}" for s, u in item.links.items())
-                    + (f"\n  Note: {'; '.join(item.notes)}" if item.notes else ""))
+                    + (f"\n  Note: {'; '.join(item.notes)}" if item.notes else "")
+                    + (f"\n  {crime_text(crime_for(item.lat, item.lon))}" if crime_for(item.lat, item.lon) else ""))
 
     parts = []
     if placed:
@@ -712,6 +717,190 @@ def build_digest(placed, unplaced, status):
 # Dashboard (README.md, shown on the GitHub project's front page)
 # ----------------------------------------------------------------------------
 RUNS_KEPT = 90
+
+# Chicago neighbourhood boundaries from the City of Chicago data portal, tried in order:
+# the city's 98 neighbourhoods (Andersonville, Ravenswood...), then its 77 community areas.
+NEIGHBORHOOD_SOURCES = [
+    "https://data.cityofchicago.org/resource/bbvz-uum9.geojson?$limit=1000",
+    "https://data.cityofchicago.org/api/geospatial/bbvz-uum9?method=export&format=GeoJSON",
+    "https://data.cityofchicago.org/resource/igwz-8jzy.geojson?$limit=1000",
+]
+NAME_FIELDS = ("pri_neigh", "PRI_NEIGH", "community", "COMMUNITY", "name", "NAME")
+_HOODS = None
+
+
+def _load_neighborhoods():
+    """[(name, [polygon rings...]), ...] or [] if the boundaries could not be downloaded."""
+    global _HOODS
+    if _HOODS is not None:
+        return _HOODS
+    _HOODS = []
+    for url in NEIGHBORHOOD_SOURCES:
+        try:
+            data = requests.get(url, timeout=60, headers={"User-Agent": USER_AGENT}).json()
+            for feat in data.get("features", []):
+                props, geom = feat.get("properties") or {}, feat.get("geometry") or {}
+                name = next((props[f] for f in NAME_FIELDS if props.get(f)), None)
+                if not name or geom.get("type") not in ("Polygon", "MultiPolygon"):
+                    continue
+                polys = [geom["coordinates"]] if geom["type"] == "Polygon" else geom["coordinates"]
+                name = str(name).strip()
+                _HOODS.append((name.title() if name.isupper() else name, polys))
+            if _HOODS:
+                break
+        except Exception:
+            _HOODS = []
+    return _HOODS
+
+
+def _inside(lon, lat, ring):
+    hit, j = False, len(ring) - 1
+    for i in range(len(ring)):
+        xi, yi = ring[i][0], ring[i][1]
+        xj, yj = ring[j][0], ring[j][1]
+        if (yi > lat) != (yj > lat) and lon < (xj - xi) * (lat - yi) / (yj - yi) + xi:
+            hit = not hit
+        j = i
+    return hit
+
+
+# ----------------------------------------------------------------------------
+# Crime compared with the city average, per community area (City of Chicago data portal)
+# ----------------------------------------------------------------------------
+CRIME_URL = "https://data.cityofchicago.org/resource/ijzp-q8t2.json"
+COMMUNITY_AREA_URLS = [
+    "https://data.cityofchicago.org/resource/cauq-8yn6.geojson?$limit=1000",
+    "https://data.cityofchicago.org/resource/igwz-8jzy.geojson?$limit=1000",
+]
+POPULATION_URL = "https://data.cityofchicago.org/resource/t68z-cikk.json?$limit=5000"
+VIOLENT_TYPES = ("HOMICIDE", "CRIMINAL SEXUAL ASSAULT", "CRIM SEXUAL ASSAULT", "ROBBERY",
+                 "ASSAULT", "BATTERY")
+PROPERTY_TYPES = ("BURGLARY", "THEFT", "MOTOR VEHICLE THEFT", "ARSON")
+_CRIME = None          # {"areas": [(number, name, polys)], "rates": {number: {...}}, "city": {...}}
+
+
+def _norm(name):
+    return re.sub(r"[^a-z]", "", str(name).lower())
+
+
+def load_crime():
+    """Download the past year's violent and property crime counts per community area,
+    plus population, once per run. Returns (ok, message) for the source check."""
+    global _CRIME
+    _CRIME = None
+    try:
+        areas = []
+        for url in COMMUNITY_AREA_URLS:
+            try:
+                data = requests.get(url, timeout=60, headers={"User-Agent": USER_AGENT}).json()
+            except Exception:
+                continue
+            for feat in data.get("features", []):
+                props, geom = feat.get("properties") or {}, feat.get("geometry") or {}
+                num = next((props[k] for k in props if "area_num" in k.lower() and props[k]), None)
+                name = props.get("community") or props.get("COMMUNITY")
+                if num is None or not name or geom.get("type") not in ("Polygon", "MultiPolygon"):
+                    continue
+                polys = [geom["coordinates"]] if geom["type"] == "Polygon" else geom["coordinates"]
+                areas.append((str(int(float(num))), str(name).title(), polys))
+            if areas:
+                break
+        if not areas:
+            return False, "Crime data: could not download the community area map"
+
+        rows = requests.get(POPULATION_URL, timeout=60, headers={"User-Agent": USER_AGENT}).json()
+        keys = rows[0].keys() if rows else []
+        name_key = next((k for k in keys if "community" in k.lower()), None)
+        pop_key = (next((k for k in keys if k.lower() == "total_population"), None)
+                   or next((k for k in keys if "population" in k.lower() and "total" in k.lower()), None)
+                   or next((k for k in keys if "population" in k.lower()), None))
+        year_key = next((k for k in keys if "year" in k.lower()), None)
+        if not (name_key and pop_key):
+            return False, "Crime data: population table not in the expected format"
+        latest = {}
+        for r in rows:
+            if not r.get(name_key) or not r.get(pop_key):
+                continue
+            year = str(r.get(year_key, "")) if year_key else ""
+            key = _norm(r[name_key])
+            if key not in latest or year > latest[key][0]:
+                latest[key] = (year, float(r[pop_key]))
+        population = {num: latest[_norm(name)][1] for num, name, _ in areas if _norm(name) in latest}
+
+        since = (date.today() - timedelta(days=365)).isoformat()
+        wanted = "','".join(VIOLENT_TYPES + PROPERTY_TYPES)
+        counts = requests.get(CRIME_URL, timeout=120, headers={"User-Agent": USER_AGENT}, params={
+            "$select": "community_area, primary_type, count(*) AS n",
+            "$where": f"date >= '{since}T00:00:00' AND primary_type in ('{wanted}')",
+            "$group": "community_area, primary_type", "$limit": "50000"}).json()
+        if not isinstance(counts, list) or not counts:
+            return False, "Crime data: no crime records returned"
+        tally = {}
+        for r in counts:
+            try:
+                num = str(int(float(r["community_area"])))
+            except (KeyError, TypeError, ValueError):
+                continue
+            kind = "violent" if r.get("primary_type") in VIOLENT_TYPES else "property"
+            tally.setdefault(num, {"violent": 0, "property": 0})[kind] += int(r["n"])
+        nums = [n for n in population if n in tally]
+        total_pop = sum(population[n] for n in nums)
+        if not nums or not total_pop:
+            return False, "Crime data: could not match crime counts to population"
+        city = {k: sum(tally[n][k] for n in nums) / total_pop for k in ("violent", "property")}
+        rates = {n: {k: tally[n][k] / population[n] for k in ("violent", "property")} for n in nums}
+        _CRIME = {"areas": areas, "rates": rates, "city": city}
+        return True, f"Crime data: past 12 months for {len(nums)} community areas"
+    except Exception as exc:
+        return False, f"Crime data: could not load ({type(exc).__name__})"
+
+
+def _compare(rate, city):
+    diff = rate / city - 1 if city else 0
+    if abs(diff) < 0.05:
+        return ["about", "average"]
+    return [f"{abs(round(diff * 100))}%", "below" if diff < 0 else "above"]
+
+
+def crime_for(lat, lon):
+    """{'area': name, 'violent': ['55%', 'below'], 'property': [...]} or None."""
+    if not _CRIME or lat is None or lon is None:
+        return None
+    for num, name, polys in _CRIME["areas"]:
+        if any(p and _inside(lon, lat, p[0]) and not any(_inside(lon, lat, h) for h in p[1:])
+               for p in polys):
+            rate = _CRIME["rates"].get(num)
+            if not rate:
+                return None
+            return {"area": name,
+                    "violent": _compare(rate["violent"], _CRIME["city"]["violent"]),
+                    "property": _compare(rate["property"], _CRIME["city"]["property"])}
+    return None
+
+
+def crime_text(c):
+    return (f"Crime vs city average, {c['area']} community area: "
+            f"violent {' '.join(c['violent'])}, property {' '.join(c['property'])}")
+
+
+def crime_html(c):
+    def part(v):
+        cls = "lo" if v[1] == "below" else "hi" if v[1] == "above" else ""
+        return f'<span class="{cls}">{html.escape(" ".join(v))}</span>'
+    return (f'<div class="crime"><span class="lbl">Crime vs city average, '
+            f'{html.escape(c["area"])} community area:</span><br>'
+            f'Violent: {part(c["violent"])}<br>Property: {part(c["property"])}</div>')
+
+
+def neighborhood(lat, lon):
+    """Name of the Chicago neighbourhood containing the point, or ''."""
+    if lat is None or lon is None:
+        return ""
+    for name, polys in _load_neighborhoods():
+        for poly in polys:          # first ring is the outline, the rest are holes
+            if poly and _inside(lon, lat, poly[0]) and not any(_inside(lon, lat, h) for h in poly[1:]):
+                return name
+    return ""
 TRACKING_HOST_RE = re.compile(r"^(click|clicks|e|em|email|mail|link|links|trk|track|t|go|url\d*)\.|"
                               r"sendgrid|mailchimp|list-manage|ct\.sendgrid|awstrack", re.I)
 
@@ -761,7 +950,8 @@ def record_run(state, placed, unplaced, status, subject):
             "date": today, "address": item.address, "price": item.price,
             "beds": beds_label(item.beds), "station": item.station,
             "walk": round(item.walk_min) if item.walk_min is not None else None,
-            "links": item.links, "notes": item.notes,
+            "links": item.links, "notes": item.notes, "lat": item.lat, "lon": item.lon,
+            "hood": neighborhood(item.lat, item.lon), "crime": crime_for(item.lat, item.lon),
             "public_links": {src: public_link(url) for src, url in item.links.items()}}
     runs = state.setdefault("runs", [])
     runs.insert(0, {"time": datetime.now().strftime("%Y-%m-%d %H:%M"),
@@ -856,7 +1046,10 @@ border:1px solid var(--line);border-radius:12px;padding:14px 16px}
 .cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:12px}
 .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px 16px}
 .price{font-size:22px;font-weight:700}.addr{font-weight:600;margin:2px 0 6px}
-.walk{color:var(--brown);font-weight:600}.note{color:var(--warn);font-size:14px;margin-top:6px}
+.walk{color:var(--brown);font-weight:600}
+.crime{margin-top:10px;font-size:13px;line-height:1.5;border-top:1px solid var(--line);padding-top:8px}
+.crime .lbl{color:var(--muted)}.lo{color:var(--ok);font-weight:600}.hi{color:var(--bad);font-weight:600}
+.hood{font-size:13px;font-weight:600;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);margin-top:2px}.note{color:var(--warn);font-size:14px;margin-top:6px}
 .links{margin-top:8px;display:flex;gap:6px;flex-wrap:wrap}
 .links a,.chip{font-size:13px;text-decoration:none;background:var(--chip);color:var(--ink);
 padding:3px 9px;border-radius:999px}.links a:hover{text-decoration:underline}
@@ -915,21 +1108,37 @@ def write_site(state, folder):
         body.append(f'<h2>New on {when:%A, %B %-d}</h2>')
         if todays:
             body.append('<div class="cards">')
-            for _, d in todays:
+            for _k, d in todays:
                 walk = (f'{d["walk"]} min walk to {esc(d["station"])}' if d.get("walk") is not None
                         else "Not placed on the map: check the location")
                 notes = "".join(f'<div class="note">{esc(n)}</div>' for n in d.get("notes", []))
-                body.append(f'<div class="card"><div class="price">${d["price"]:,}</div>'
+                if "hood" not in d:          # listings saved before neighbourhoods existed
+                    coords = (d.get("lat"), d.get("lon"))
+                    if coords[0] is None:
+                        coords = geo.get(_k.rpartition("|")[0]) or (None, None)
+                    d["hood"] = neighborhood(*coords)
+                if not d.get("crime"):
+                    coords = (d.get("lat"), d.get("lon"))
+                    if coords[0] is None:
+                        coords = geo.get(_k.rpartition("|")[0]) or (None, None)
+                    d["crime"] = crime_for(*coords)
+                hood = f'<div class="hood">{esc(d["hood"])}</div>' if d.get("hood") else ""
+                body.append(f'<div class="card"><div class="price">${d["price"]:,}</div>{hood}'
                             f'<div class="addr">{esc(d["address"])} · {esc(d.get("beds") or "beds ?")}</div>'
                             f'<div class="walk">{walk}</div>{notes}'
-                            f'<div class="links">{_site_links(d, d["address"])}</div></div>')
+                            f'<div class="links">{_site_links(d, d["address"])}</div>'
+                            f'{crime_html(d["crime"]) if d.get("crime") else ""}</div>')
             body.append('</div>')
         else:
             body.append('<div class="empty">Nothing new matched your filters on this run.</div>')
     else:
         body.append('<div class="empty">No runs yet.</div>')
     body.append('<footer>Shows the listings found on the day of the latest run. '
-                'Walk times are estimates along the street grid at 3 mph.</footer></main>')
+                'Walk times are estimates along the street grid at 3 mph. '
+                'Crime compares reported crimes per resident over the past 12 months in the listing\'s '
+                'community area with the city as a whole, from Chicago Police Department data on the '
+                'City of Chicago data portal. Violent: homicide, sexual assault, robbery, assault, battery. '
+                'Property: burglary, theft, motor vehicle theft, arson.</footer></main>')
     page = ('<!doctype html><html lang="en"><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width,initial-scale=1">'
             '<meta name="robots" content="noindex">'
@@ -1078,6 +1287,7 @@ def main():
         status.append((False, "Gmail: not set up yet (run with --setup)"))
 
     placed, unplaced = select(listings, state)
+    status.append(load_crime())             # crime figures for the listing cards
     subject, text, html_body, problems = build_digest(placed, unplaced, status)
     print(f"[{datetime.now():%Y-%m-%d %H:%M}] {subject}")
     print(text)
