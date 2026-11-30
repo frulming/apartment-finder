@@ -32,7 +32,8 @@
   "3344 w ainslie|1495": "2026-11-28",
   "4144 n keystone|1400": "2026-11-29",
   "3922 n milwaukee|1495": "2026-11-29",
-  "3643 n pulaski|1375": "2026-11-29"
+  "3643 n pulaski|1375": "2026-11-29",
+  "4714 w byron|1495": "2026-11-30"
  },
  "geocode": {
   "5037 n western": [
@@ -205,6 +206,10 @@
   "4144 n keystone": [
    41.956282588728,
    -87.729370102173
+  ],
+  "4714 w byron": [
+   41.95165375911,
+   -87.745156606241
   ]
  },
  "listings": {
@@ -266,9 +271,92 @@
    },
    "photo": "https://content.domu.com/styles/search_full_orientation/s3/filefield/field_img/IMG_6940_1.JPG.webp?VersionId=OXJb8jMNS5q4XANtCDgVecgwY__kDTQv&itok=eIxDibMr",
    "checked": "2026-11-30"
+  },
+  "4714 w byron|1495": {
+   "date": "2026-11-30",
+   "address": "4714 W Byron St",
+   "price": 1495,
+   "beds": "1 bed",
+   "station": "Grayland (Metra MD-N)",
+   "walk": 9,
+   "links": {
+    "Zillow": "https://click.mail.zillow.com/f/a/odvMQWo_vmJqLr8konYQ_A~~/AAAAARA~/m-zEvTLmD5JO6-Ac5GrXyVkTvgJ2O0dKJBLoQgyaMnTu7ZrC-lpvs6FBNYJ3qvd9BqplG1w4_PTqGYq5EdcSLvJU-mEB1uKhQ1xCMczsnxtATDvA7KR5Vq-PldBN8tH9kO6c85cSzvPgc77Cnh9B1Q~~?target=https%3A%2F%2Fwww.zillow.com%2Fhomedetails%2F466830875_zpid%2F%3Frtoken%3D410540b7-8966-45d0-ba4e-05feb99f26c3%257EX1-ZU18tigyw2t1ekp_3l8b5%26utm_campaign%3Demo-homerecs-email-rental%26utm_source%3Demail%26utm_term%3Durn%3Amsg%3A20261130074440c760636ecef36c00%26utm_medium%3Demail%26utm_content%3Dforrentaddress-_rid-PcMp78vVASvrWaKMsnYGhH_"
+   },
+   "notes": [],
+   "lat": 41.95165375911,
+   "lon": -87.745156606241,
+   "hood": "Portage Park",
+   "crime": {
+    "area": "Portage Park",
+    "violent": [
+     "55%",
+     "below"
+    ],
+    "property": [
+     "43%",
+     "below"
+    ]
+   },
+   "public_links": {
+    "Zillow": "https://www.zillow.com/homedetails/466830875_zpid/"
+   },
+   "photo": "https://photos.zillowstatic.com/fp/8849695cbf8c0ac19d2ea8344bf29908-zui_propcard_md_488_392.jpg",
+   "features": [
+    "600 sq ft"
+   ],
+   "was": null,
+   "commute": {
+    "minutes": 30,
+    "station": "Grayland",
+    "line": "Metra MD-N",
+    "freq": "Metra: about every 30 min at rush hour, hourly off-peak; check the schedule"
+   }
   }
  },
  "runs": [
+  {
+   "time": "2026-11-30 06:52",
+   "new": 1,
+   "subject": "1 new apartment near the Brown Line / Metra",
+   "status": [
+    [
+     true,
+     "Domu: 163 listings read from 22 neighbourhood pages"
+    ],
+    [
+     true,
+     "Zillow: 6 emails, 28 listings read"
+    ],
+    [
+     true,
+     "Redfin: no alert emails in the last 3 days"
+    ],
+    [
+     true,
+     "Apartments.com: no alert emails in the last 3 days"
+    ],
+    [
+     true,
+     "Domu: no alert emails in the last 3 days"
+    ],
+    [
+     true,
+     "Craigslist: no alert emails in the last 3 days"
+    ],
+    [
+     true,
+     "Zumper: no alert emails in the last 3 days"
+    ],
+    [
+     true,
+     "Crime data: past 12 months for 77 community areas"
+    ],
+    [
+     true,
+     "Still-listed check: 0 recent listings checked, 0 newly taken down"
+    ]
+   ]
+  },
   {
    "time": "2026-11-30 04:39",
    "new": 0,
