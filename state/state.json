@@ -264,6 +264,45 @@
  },
  "runs": [
   {
+   "time": "2026-11-29 21:30",
+   "new": 0,
+   "subject": "Apartment finder: nothing new today",
+   "status": [
+    [
+     true,
+     "Domu: 162 listings read from 22 neighbourhood pages"
+    ],
+    [
+     true,
+     "Zillow: 6 emails, 32 listings read"
+    ],
+    [
+     true,
+     "Redfin: no alert emails in the last 3 days"
+    ],
+    [
+     true,
+     "Apartments.com: no alert emails in the last 3 days"
+    ],
+    [
+     true,
+     "Domu: no alert emails in the last 3 days"
+    ],
+    [
+     true,
+     "Craigslist: no alert emails in the last 3 days"
+    ],
+    [
+     true,
+     "Zumper: no alert emails in the last 3 days"
+    ],
+    [
+     true,
+     "Crime data: past 12 months for 77 community areas"
+    ]
+   ]
+  },
+  {
    "time": "2026-11-29 15:19",
    "new": 1,
    "subject": "1 new apartment near the Brown Line / Metra",
