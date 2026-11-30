@@ -1315,6 +1315,8 @@ border-radius:8px;padding:5px 10px;cursor:pointer}.acts button:hover,.linkbtn:ho
 .card.is-starred{border-color:var(--brown);box-shadow:0 0 0 1px var(--brown)}
 .card.is-hidden{display:none}body.show-hidden .card.is-hidden{display:flex;opacity:.55}
 .linkbtn{margin-top:12px}
+.earlier{margin-top:26px}.earlier summary{cursor:pointer;font-weight:700;font-size:18px;padding:4px 0;list-style-position:inside}
+.earlier summary span{font-weight:400;font-size:14px;color:var(--muted);margin-left:6px}.earlier .cards{margin-top:12px}
 #map{height:360px;border-radius:12px;border:1px solid var(--line);z-index:0}
 .pin span{display:flex;align-items:center;justify-content:center;width:26px;height:26px;border-radius:50%;
 background:#7a4a1e;color:#fff;font:700 13px/1 sans-serif;border:2px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,.4)}
@@ -1426,14 +1428,14 @@ PAGE_JS = r"""
   document.querySelectorAll("#pool .card").forEach(function(c){ pool[c.dataset.key] = c; });
 
   function paint(){
-    document.querySelectorAll("#today .card").forEach(function(c){
+    document.querySelectorAll("#today .card, #earlier .card").forEach(function(c){
       var k = c.dataset.key, h = hide.indexOf(k) >= 0, s = star.indexOf(k) >= 0;
       c.classList.toggle("is-hidden", h);
       c.classList.toggle("is-starred", s);
       c.querySelector("[data-act=star]").textContent = s ? "★ Shortlisted" : "☆ Shortlist";
       c.querySelector("[data-act=hide]").textContent = h ? "Unhide" : "Hide";
     });
-    var nh = document.querySelectorAll("#today .card.is-hidden").length;
+    var nh = document.querySelectorAll("#today .card.is-hidden, #earlier .card.is-hidden").length;
     var tog = document.getElementById("showhidden");
     tog.hidden = nh === 0;
     tog.textContent = document.body.classList.contains("show-hidden")
@@ -1621,11 +1623,21 @@ def write_site(state, folder):
         else:
             body.append('<div class="empty">Nothing new matched your filters on this run.</div>'
                         '<div id="today"></div>')
-        body.append('<button id="showhidden" class="linkbtn" type="button" hidden></button>')
     else:
-        body.append('<div class="empty">No runs yet.</div><div id="today"></div>'
-                    '<button id="showhidden" class="linkbtn" type="button" hidden></button>')
+        body.append('<div class="empty">No runs yet.</div><div id="today"></div>')
 
+    if runs:
+        week_ago = (datetime.strptime(run_day, "%Y-%m-%d") - timedelta(days=7)).strftime("%Y-%m-%d")
+        earlier = sorted(((k, d) for k, d in details.items() if week_ago <= d["date"] < run_day),
+                         key=lambda kd: (kd[1]["date"], -kd[1]["price"]), reverse=True)
+        if earlier:
+            for k, d in earlier:
+                _fill_in(k, d, state)
+            body.append(f'<details class="earlier"><summary>Earlier this week '
+                        f'<span>{len(earlier)} listing{"s" if len(earlier) != 1 else ""}</span></summary>'
+                        '<div class="cards" id="earlier">'
+                        + "".join(card_html(k, d) for k, d in earlier) + '</div></details>')
+    body.append('<button id="showhidden" class="linkbtn" type="button" hidden></button>')
     body.append('<section id="mapsec"><h2>Map</h2><div id="map"></div>'
                 '<p class="small">Numbers match the cards. Brown circles: Brown Line stations. '
                 'Blue circles: Metra stations.</p></section>')
