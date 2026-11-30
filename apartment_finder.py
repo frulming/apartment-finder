@@ -1353,6 +1353,12 @@ def main():
     else:
         status.append((False, "Gmail: not set up yet (run with --setup)"))
 
+    # fill in photos for listings saved before photos existed (or whose photo was missing)
+    details = state.get("listings", {})
+    for item in listings:
+        saved = details.get(f"{item.key}|{item.price}")
+        if saved is not None and not saved.get("photo") and item.photo:
+            saved["photo"] = item.photo
     placed, unplaced = select(listings, state)
     status.append(load_crime())             # crime figures for the listing cards
     subject, text, html_body, problems = build_digest(placed, unplaced, status)
