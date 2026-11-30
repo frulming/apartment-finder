@@ -267,6 +267,45 @@
  },
  "runs": [
   {
+   "time": "2026-11-30 01:37",
+   "new": 0,
+   "subject": "Apartment finder: nothing new today",
+   "status": [
+    [
+     true,
+     "Domu: 163 listings read from 22 neighbourhood pages"
+    ],
+    [
+     true,
+     "Zillow: 5 emails, 22 listings read"
+    ],
+    [
+     true,
+     "Redfin: no alert emails in the last 3 days"
+    ],
+    [
+     true,
+     "Apartments.com: no alert emails in the last 3 days"
+    ],
+    [
+     true,
+     "Domu: no alert emails in the last 3 days"
+    ],
+    [
+     true,
+     "Craigslist: no alert emails in the last 3 days"
+    ],
+    [
+     true,
+     "Zumper: no alert emails in the last 3 days"
+    ],
+    [
+     true,
+     "Crime data: past 12 months for 77 community areas"
+    ]
+   ]
+  },
+  {
    "time": "2026-11-29 22:05",
    "new": 0,
    "subject": "Apartment finder: nothing new today",
