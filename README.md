@@ -2,7 +2,7 @@
 
 Daily results for: 1 bedroom, $1,500 or less, north of North Ave, 10-minute walk to the Brown Line or Metra. This page is rewritten after every run.
 
-**Last run:** Mon Nov 30, 2026 at 1:37 AM: Apartment finder: nothing new today (all sources OK)
+**Last run:** Mon Nov 30, 2026 at 1:44 AM: Apartment finder: nothing new today (all sources OK)
 
 ## New on Nov 30
 
@@ -25,6 +25,7 @@ Nothing new matched your filters on this day.
 
 | Date | New listings | Result |
 |---|---|---|
+| Mon Nov 30, 1:44 AM | 0 | all sources OK |
 | Mon Nov 30, 1:37 AM | 0 | all sources OK |
 | Sun Nov 29, 10:05 PM | 0 | all sources OK |
 | Sun Nov 29, 9:36 PM | 0 | all sources OK |
