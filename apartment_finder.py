@@ -238,11 +238,27 @@ def good_image(src, base_url="", keep_query=False):
     return src if keep_query else urlunsplit((parts.scheme, parts.netloc, parts.path, "", ""))
 
 
+BG_URL_RE = re.compile(r"background(?:-image)?\s*:[^;]*url\(\s*['\"]?([^'\")]+)", re.I)
+
+
 def _img_src(img):
-    for attr in ("src", "data-src", "data-lazy-src", "srcset", "data-srcset"):
-        if img.get(attr):
-            return img[attr]
-    return ""
+    """Photo URL of an <img>, or of a cell whose photo is its background (Zillow emails
+    put listing photos in table-cell backgrounds, not <img> tags)."""
+    if img.name == "img":
+        for attr in ("src", "data-src", "data-lazy-src", "srcset", "data-srcset"):
+            if img.get(attr):
+                return img[attr]
+        return ""
+    if img.get("background"):
+        return img["background"]
+    m = BG_URL_RE.search(img.get("style", "") or "")
+    return m.group(1) if m else ""
+
+
+def _image_tags(tag):
+    """<img> tags and elements with a background image, in page order."""
+    return [t for t in tag.find_all(True)
+            if t.name == "img" or t.get("background") or "url(" in (t.get("style") or "")]
 
 
 def _small(img):
@@ -259,13 +275,31 @@ def photo_from(*tags, base_url="", keep_query=False):
     for tag in tags:
         if tag is None:
             continue
-        for img in tag.find_all("img"):
+        for img in _image_tags(tag):
             if _small(img):
                 continue
             src = good_image(_img_src(img), base_url, keep_query)
             if src:
                 return src
     return ""
+
+
+def listing_photo(card, base_url=""):
+    """Photo for a listing card. Some emails (Zillow) keep the photo in a neighbouring cell,
+    so look outward from the card for as long as the block still holds just this listing."""
+    pic = photo_from(card, card.find_parent("a"), base_url=base_url)
+    block, keys = card, {parse_address(m.group(0))[1] for m in local_matches(card.get_text(" ", strip=True))}
+    for _ in range(8):
+        if pic:
+            return pic
+        block = block.parent
+        if block is None or block.name in ("body", "html", "[document]"):
+            return ""
+        found = {parse_address(m.group(0))[1] for m in local_matches(block.get_text(" ", strip=True))}
+        if found - keys:                    # reached a block holding another listing
+            return ""
+        pic = photo_from(block, base_url=base_url)
+    return pic
 
 
 def make_listing(source, text, link_titles, link, base_url, photo=""):
@@ -299,7 +333,8 @@ def split_by_address(block):
     for el in block.descendants:
         if getattr(el, "name", None) == "a" and usable_link(el.get("href")):
             events.append(("a", el["href"], None))
-        elif getattr(el, "name", None) == "img" and not _small(el) and good_image(_img_src(el)):
+        elif (getattr(el, "name", None) and (el.name == "img" or el.get("background")
+              or "url(" in (el.get("style") or "")) and not _small(el) and good_image(_img_src(el))):
             events.append(("i", good_image(_img_src(el)), None))
         elif isinstance(el, str) and el.strip() and getattr(el.parent, "name", "") not in ("script", "style"):
             events.append(("s", el.strip(), id(el)))
@@ -382,7 +417,7 @@ def extract_listings(markup, source, base_url=""):
         if not link and card.find_parent("a", href=True):      # the whole card is one link
             link = card.find_parent("a", href=True)["href"]
         item = make_listing(source, text, titles, link, base_url,
-                            photo_from(card, card.find_parent("a"), base_url=base_url))
+                            listing_photo(card, base_url))
         if item:
             found.append(item)
     split_cache, done = {}, set()
