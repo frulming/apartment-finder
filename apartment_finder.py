@@ -55,8 +55,11 @@ NEAR_MISS_MINUTES = 2      # also show listings up to this much over, marked "ju
 MIN_LATITUDE = 41.9104     # North Ave (1600 N): nothing south of this counts as north side
 WALK_MINUTES_PER_MILE = 20  # 3 mph
 LOOKBACK_DAYS = 3          # how far back to read alert emails
-SEND_EMAIL = False         # the web page replaces the digest email; set True to get it again
-SEND_WHEN_NOTHING_NEW = True
+SEND_EMAIL = True          # heads-up email...
+SEND_WHEN_NOTHING_NEW = False   # ...only on days with a new listing (the page shows the rest)
+EMAIL_ON_PROBLEMS = False  # also email when a source has a problem (the page shows a red dot)
+WORK_NAME = "Accenture Tower"
+WORK_LAT, WORK_LON = 41.8822, -87.6403   # 500 W Madison St, above Ogilvie
 RUN_HOUR, RUN_MINUTE = 8, 0  # used by --install-schedule
 
 # Domu shows about 21 results per page, so the tool reads each north side
@@ -119,6 +122,53 @@ STATIONS = [
     ("Edgebrook", "Metra MD-N", 41.9979, -87.7657),
 ]
 
+# Commute to work: approximate train ride from each station to the downtown stop, plus the
+# walk from that stop to the office. These are estimates from typical schedules, not live data.
+# Brown Line -> Washington/Wells (about 8 min walk to 500 W Madison, plus ~4 min average wait).
+# UP-N and UP-NW -> Ogilvie, directly under Accenture Tower (about 2 min).
+# MD-N -> Union Station (about 7 min walk).
+RIDE_MINUTES = {
+    "Brown Line": {"Sedgwick": 8, "Armitage": 10, "Fullerton": 12, "Diversey": 14, "Wellington": 15,
+                   "Belmont": 17, "Southport": 19, "Paulina": 21, "Addison": 22, "Irving Park": 24,
+                   "Montrose": 26, "Damen": 27, "Western": 29, "Rockwell": 30, "Francisco": 32,
+                   "Kedzie": 33, "Kimball": 35},
+    "Metra UP-N / UP-NW": {"Clybourn": 8},
+    "Metra UP-N": {"Ravenswood": 13, "Peterson/Ridge": 17, "Rogers Park": 20},
+    "Metra UP-NW": {"Irving Park": 13, "Jefferson Park": 16, "Gladstone Park": 19, "Norwood Park": 21,
+                    "Edison Park": 24},
+    "Metra MD-N": {"Healy": 11, "Grayland": 14, "Mayfair": 16, "Forest Glen": 19, "Edgebrook": 21},
+}
+LINE_LEG = {   # line: (average wait, walk from the downtown stop, how often trains run)
+    "Brown Line": (4, 8, "Brown Line trains every 5–8 min at rush hour"),
+    "Metra UP-N / UP-NW": (0, 2, "Metra: about every 20–30 min at rush hour, hourly off-peak; check the schedule"),
+    "Metra UP-N": (0, 2, "Metra: about every 20–30 min at rush hour, hourly off-peak; check the schedule"),
+    "Metra UP-NW": (0, 2, "Metra: about every 20–30 min at rush hour, hourly off-peak; check the schedule"),
+    "Metra MD-N": (0, 7, "Metra: about every 30 min at rush hour, hourly off-peak; check the schedule"),
+}
+
+
+def commute(lat, lon):
+    """Best estimated door-to-desk time over every station within a 20-minute walk."""
+    if lat is None or lon is None:
+        return None
+    miles_per_lon = 69.17 * math.cos(math.radians(lat))
+    best = None
+    for name, line, s_lat, s_lon in STATIONS:
+        walk = (abs(lat - s_lat) * 69.05 + abs(lon - s_lon) * miles_per_lon) * WALK_MINUTES_PER_MILE
+        ride = RIDE_MINUTES.get(line, {}).get(name)
+        if ride is None or walk > 20:
+            continue
+        wait, egress, freq = LINE_LEG[line]
+        total = walk + wait + ride + egress
+        if best is None or total < best["minutes"]:
+            best = {"minutes": round(total), "station": name, "line": line, "freq": freq}
+    return best
+
+
+def commute_text(c):
+    return f"~{c['minutes']} min to {WORK_NAME} via {c['station']} ({c['line']})"
+
+
 EXPLAIN = False             # set by --explain
 # APARTMENT_FINDER_HOME lets a cloud run keep its data inside the project folder
 HOME = Path(os.environ.get("APARTMENT_FINDER_HOME") or Path.home() / ".apartment_finder")
@@ -161,6 +211,8 @@ class Listing:
     links: dict = field(default_factory=dict)   # source -> url
     notes: list = field(default_factory=list)
     photo: str = ""         # listing photo URL, from the alert email or Domu page
+    features: list = field(default_factory=list)   # "650 sq ft", "Pets OK", ...
+    was: int | None = None  # earlier rent for the same address, when it changed
 
 
 FOREIGN_ZIP_RE = re.compile(r"\b(?!60)\d{5}\b")
@@ -302,6 +354,40 @@ def listing_photo(card, base_url=""):
     return pic
 
 
+FEATURE_PATTERNS = [
+    (re.compile(r"\b(\d{3,4})\s*(?:sq\.?\s*ft|sqft|square feet|ft²)", re.I), None),
+    (re.compile(r"\bno pets\b|\bpets? not allowed\b", re.I), "No pets"),
+    (re.compile(r"\bpets? (?:ok|allowed|friendly|welcome)\b|\bpet[- ]friendly\b|\bcats? (?:and dogs )?ok\b|"
+                r"\bdogs? ok\b|\|\s*pets\b|\bpets\s*$", re.I), "Pets OK"),
+    (re.compile(r"in[- ]unit (?:laundry|washer)|washer\s*/?\s*dryer in unit|w/d in unit|"
+                r"laundry in unit", re.I), "In-unit laundry"),
+    (re.compile(r"laundry (?:in|on site|on-site)|on[- ]site laundry|shared laundry|laundry in bldg|"
+                r"laundry in building", re.I), "Laundry in building"),
+    (re.compile(r"heat (?:is )?included|heating included", re.I), "Heat included"),
+    (re.compile(r"utilities included", re.I), "Utilities included"),
+    (re.compile(r"\bparking\b(?! not)", re.I), "Parking"),
+    (re.compile(r"air conditioning|central air|\bA/C\b", re.I), "A/C"),
+]
+
+
+def unit_details(text):
+    """Short labels for features stated in a listing: size, pets, laundry, heat..."""
+    out = []
+    for pattern, label in FEATURE_PATTERNS:
+        m = pattern.search(text or "")
+        if not m:
+            continue
+        if label is None:
+            out.append(f"{int(m.group(1)):,} sq ft")
+        elif label == "Pets OK" and "No pets" in out:
+            continue
+        elif label == "Laundry in building" and "In-unit laundry" in out:
+            continue
+        else:
+            out.append(label)
+    return out
+
+
 def make_listing(source, text, link_titles, link, base_url, photo=""):
     parsed = parse_address(text)
     picked = price_for_bedrooms(text)
@@ -316,7 +402,7 @@ def make_listing(source, text, link_titles, link, base_url, photo=""):
     zip_match = ZIP_RE.search(text)
     return Listing(source=source, url=url, address=parsed[0], key=parsed[1], price=price,
                    beds=beds, zip=zip_match.group(1) if zip_match else "", links={source: url},
-                   photo=photo)
+                   photo=photo, features=unit_details(text + " " + link_titles))
 
 
 def usable_link(href):
@@ -476,7 +562,8 @@ def parse_domu(markup, base_url):
                        key=key, price=int(price.group(1).replace(",", "")),
                        beds=parse_beds(title_tag.get_text(" ", strip=True) if title_tag else ""),
                        links={"Domu": url},
-                       photo=photo_from(card, base_url=base_url, keep_query=True))
+                       photo=photo_from(card, base_url=base_url, keep_query=True),
+                       features=unit_details(card.get_text(" ", strip=True)))
         try:
             lat, lon = card.get("data-position", "").split(",")
             item.lat, item.lon = float(lat), float(lon)
@@ -688,6 +775,13 @@ def nearest_station(lat, lon):
 # ----------------------------------------------------------------------------
 # Filtering and merging
 # ----------------------------------------------------------------------------
+def previous_price(state, key):
+    """The most recent earlier rent seen for this address, or None."""
+    prior = [(day, int(k.rpartition("|")[2])) for k, day in state.get("seen", {}).items()
+             if k.rpartition("|")[0] == key]
+    return max(prior)[1] if prior else None
+
+
 def why(item, reason):
     if EXPLAIN:
         print(f"  [{item.source}] {item.address}, ${item.price:,}, {beds_label(item.beds) or 'beds ?'}: {reason}")
@@ -715,6 +809,7 @@ def select(listings, state):
             kept.zip = kept.zip or item.zip
             kept.notes = kept.notes or item.notes
             kept.photo = kept.photo or item.photo
+            kept.features = kept.features + [f for f in item.features if f not in kept.features]
             if kept.lat is None:
                 kept.lat, kept.lon = item.lat, item.lon
     placed, unplaced = [], []
@@ -722,6 +817,11 @@ def select(listings, state):
         if f"{item.key}|{item.price}" in state["seen"]:
             why(item, "dropped, already emailed to you")
             continue
+        earlier = previous_price(state, item.key)
+        if earlier and earlier != item.price:
+            item.was = earlier
+            item.notes.insert(0, f"Price {'drop' if item.price < earlier else 'increase'}: "
+                                 f"was ${earlier:,}")
         if item.beds is None:
             item.notes.append("bedrooms not stated")
         elif item.beds[0] != item.beds[1]:
@@ -766,6 +866,11 @@ def build_digest(placed, unplaced, status):
     def card(item, where):
         links = " · ".join(f'<a href="{esc(u)}">{esc(s)}</a>' for s, u in item.links.items())
         note = f'<br><span style="color:#a15c00">{esc("; ".join(item.notes))}</span>' if item.notes else ""
+        com = commute(item.lat, item.lon)
+        if com:
+            note += f'<br><span style="color:#555;font-size:13px">{esc(commute_text(com))}</span>'
+        if item.features:
+            note += f'<br><span style="color:#555;font-size:13px">{esc(" · ".join(item.features))}</span>'
         crime = crime_for(item.lat, item.lon)
         if crime:
             note += f'<br><span style="color:#555;font-size:13px">{esc(crime_text(crime))}</span>'
@@ -777,6 +882,8 @@ def build_digest(placed, unplaced, status):
         text.append(f"${item.price:,}  {beds_label(item.beds)}  {item.address}\n  {where}\n  "
                     + "\n  ".join(f"{s}: {u}" for s, u in item.links.items())
                     + (f"\n  Note: {'; '.join(item.notes)}" if item.notes else "")
+                    + (f"\n  {commute_text(com)}" if com else "")
+                    + (f"\n  {' · '.join(item.features)}" if item.features else "")
                     + (f"\n  {crime_text(crime_for(item.lat, item.lon))}" if crime_for(item.lat, item.lon) else ""))
 
     parts = []
@@ -1038,6 +1145,42 @@ def public_link(url):
     return urlunsplit((parts.scheme, parts.netloc, parts.path, "", ""))
 
 
+GONE_TEXT = {   # wording a site uses on a removed listing; anything unclear counts as still listed
+    "craigslist.org": re.compile(r"posting has been deleted|posting has expired|flagged for removal", re.I),
+    "domu.com": re.compile(r"no longer available|has been rented|listing (?:is )?(?:inactive|not available)", re.I),
+}
+CHECK_DAYS, CHECK_MAX = 30, 40
+
+
+def check_still_listed(state):
+    """Look up recent listings and mark the ones clearly taken down. Sites that block
+    automated visits (Zillow often does) just stay unknown, never marked as gone."""
+    from urllib.parse import urlsplit
+    cutoff = (date.today() - timedelta(days=CHECK_DAYS)).isoformat()
+    today = date.today().isoformat()
+    todo = [d for d in state.get("listings", {}).values()
+            if d.get("date", "") >= cutoff and not d.get("gone") and d.get("checked") != today]
+    gone = checked = 0
+    for d in todo[:CHECK_MAX]:
+        urls = [u for src, u in d.get("links", {}).items() if src == "Domu"]
+        urls += [u for u in (d.get("public_links") or {}).values() if u]
+        for url in urls:
+            try:
+                resp = requests.get(url, timeout=15, headers={"User-Agent": USER_AGENT}, allow_redirects=True)
+            except requests.RequestException:
+                continue
+            host = urlsplit(resp.url).netloc
+            pattern = next((p for h, p in GONE_TEXT.items() if host.endswith(h)), None)
+            if resp.status_code in (404, 410) or (
+                    resp.status_code == 200 and pattern and pattern.search(resp.text[:300000])):
+                d["gone"] = today
+                gone += 1
+                break
+        d["checked"] = today
+        checked += 1
+    return True, f"Still-listed check: {checked} recent listings checked, {gone} newly taken down"
+
+
 def record_run(state, placed, unplaced, status, subject):
     """Remember this run and the details of each new listing, for the dashboard."""
     today = date.today().isoformat()
@@ -1050,7 +1193,8 @@ def record_run(state, placed, unplaced, status, subject):
             "links": item.links, "notes": item.notes, "lat": item.lat, "lon": item.lon,
             "hood": neighborhood(item.lat, item.lon), "crime": crime_for(item.lat, item.lon),
             "public_links": {src: public_link(url) for src, url in item.links.items()},
-            "photo": item.photo}
+            "photo": item.photo, "features": item.features, "was": item.was,
+            "commute": commute(item.lat, item.lon)}
     runs = state.setdefault("runs", [])
     runs.insert(0, {"time": datetime.now().strftime("%Y-%m-%d %H:%M"),
                     "new": len(placed) + len(unplaced), "subject": subject,
@@ -1152,8 +1296,27 @@ padding:7px 14px;background:var(--brown);color:var(--bg);cursor:pointer}.runbtn:
 .setup p{margin:6px 0 10px}.setup input{font:inherit;width:100%;max-width:420px;padding:8px 10px;border-radius:8px;
 border:1px solid var(--line);background:var(--bg);color:var(--ink);margin-right:8px;margin-bottom:8px}
 .setup .runbtn{margin-left:0}.small{font-size:13px;color:var(--muted)}
-.photo{display:block;width:calc(100% + 32px);margin:-14px -16px 12px;aspect-ratio:4/3;object-fit:cover;
-border-radius:12px 12px 0 0;background:var(--chip)}
+.photo{display:block;width:100%;aspect-ratio:4/3;object-fit:cover;background:var(--chip)}
+.card{padding:0;display:flex;flex-direction:column}.card .body{padding:14px 16px;display:flex;flex-direction:column;flex:1}
+.toprow{display:flex;justify-content:space-between;align-items:baseline;gap:8px}.found{color:var(--muted);font-size:12px}
+.num{display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;border-radius:50%;
+background:var(--brown);color:var(--bg);font-size:12px;margin-right:8px;vertical-align:4px}
+.badges{display:flex;gap:6px;flex-wrap:wrap;margin:4px 0}.badge{font-size:12px;font-weight:700;padding:2px 8px;border-radius:999px}
+.badge.drop{background:color-mix(in srgb,var(--ok) 18%,transparent);color:var(--ok)}
+.badge.up{background:color-mix(in srgb,var(--bad) 18%,transparent);color:var(--bad)}
+.badge.gone{background:var(--bad);color:var(--bg)}
+.commute{margin-top:4px;font-weight:600;font-size:15px}.commute span{font-weight:400;color:var(--muted);font-size:13px}
+.freq{font-weight:400;color:var(--muted);font-size:12px}
+.feats{display:flex;gap:5px;flex-wrap:wrap;margin-top:8px}.feat{font-size:12px;border:1px solid var(--line);padding:1px 8px;border-radius:999px}
+.acts{display:flex;gap:8px;margin-top:auto;padding-top:12px}
+.acts button,.linkbtn{font:inherit;font-size:13px;background:none;border:1px solid var(--line);color:var(--ink);
+border-radius:8px;padding:5px 10px;cursor:pointer}.acts button:hover,.linkbtn:hover{border-color:var(--brown)}
+.card.is-starred{border-color:var(--brown);box-shadow:0 0 0 1px var(--brown)}
+.card.is-hidden{display:none}body.show-hidden .card.is-hidden{display:flex;opacity:.55}
+.linkbtn{margin-top:12px}
+#map{height:360px;border-radius:12px;border:1px solid var(--line);z-index:0}
+.pin span{display:flex;align-items:center;justify-content:center;width:26px;height:26px;border-radius:50%;
+background:#7a4a1e;color:#fff;font:700 13px/1 sans-serif;border:2px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,.4)}
 .crime{margin-top:10px;font-size:13px;line-height:1.5;border-top:1px solid var(--line);padding-top:8px}
 .crime .lbl{color:var(--muted)}.lo{color:var(--ok);font-weight:600}.hi{color:var(--bad);font-weight:600}
 .hood{font-size:13px;font-weight:600;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);margin-top:2px}.note{color:var(--warn);font-size:14px;margin-top:6px}
@@ -1253,23 +1416,160 @@ RUN_JS = r"""
 """
 
 
+PAGE_JS = r"""
+(function(){
+  function load(k){ try { return JSON.parse(localStorage.getItem(k) || "[]"); } catch (e) { return []; } }
+  function save(k, v){ try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} }
+  var star = load("af_star"), hide = load("af_hide");
+  var pool = {};
+  document.querySelectorAll("#pool .card").forEach(function(c){ pool[c.dataset.key] = c; });
+
+  function paint(){
+    document.querySelectorAll("#today .card").forEach(function(c){
+      var k = c.dataset.key, h = hide.indexOf(k) >= 0, s = star.indexOf(k) >= 0;
+      c.classList.toggle("is-hidden", h);
+      c.classList.toggle("is-starred", s);
+      c.querySelector("[data-act=star]").textContent = s ? "★ Shortlisted" : "☆ Shortlist";
+      c.querySelector("[data-act=hide]").textContent = h ? "Unhide" : "Hide";
+    });
+    var nh = document.querySelectorAll("#today .card.is-hidden").length;
+    var tog = document.getElementById("showhidden");
+    tog.hidden = nh === 0;
+    tog.textContent = document.body.classList.contains("show-hidden")
+      ? "Hide the " + nh + " hidden listing" + (nh > 1 ? "s" : "")
+      : "Show " + nh + " hidden listing" + (nh > 1 ? "s" : "");
+    var box = document.getElementById("shortlist"), sec = document.getElementById("shortsec");
+    box.innerHTML = "";
+    star.forEach(function(k){
+      if (!pool[k]) return;
+      var c = pool[k].cloneNode(true);
+      c.classList.add("is-starred");
+      c.querySelector("[data-act=star]").textContent = "★ Remove from shortlist";
+      c.querySelector("[data-act=hide]").remove();
+      box.appendChild(c);
+    });
+    sec.hidden = box.children.length === 0;
+  }
+  document.addEventListener("click", function(e){
+    var b = e.target.closest("[data-act]");
+    if (!b) return;
+    var k = b.closest(".card").dataset.key;
+    if (b.dataset.act === "star") {
+      star = star.indexOf(k) >= 0 ? star.filter(function(x){ return x !== k; }) : star.concat([k]);
+      save("af_star", star);
+    } else {
+      hide = hide.indexOf(k) >= 0 ? hide.filter(function(x){ return x !== k; }) : hide.concat([k]);
+      save("af_hide", hide);
+    }
+    paint();
+  });
+  document.getElementById("showhidden").addEventListener("click", function(){
+    document.body.classList.toggle("show-hidden"); paint();
+  });
+  paint();
+
+  // map
+  var data = JSON.parse(document.getElementById("mapdata").textContent);
+  if (window.L && data.listings.length) {
+    var map = L.map("map", {scrollWheelZoom: false});
+    L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+      maxZoom: 18, attribution: "&copy; OpenStreetMap contributors"}).addTo(map);
+    var pts = [];
+    data.stations.forEach(function(s){
+      L.circleMarker([s.lat, s.lon], {radius: 5, weight: 2, color: s.brown ? "#7a4a1e" : "#1f5fa8",
+        fillColor: "#fff", fillOpacity: 1}).bindTooltip(s.name).addTo(map);
+    });
+    data.listings.forEach(function(l, i){
+      var m = L.marker([l.lat, l.lon], {icon: L.divIcon({className: "pin", html: "<span>" + (i + 1) + "</span>",
+        iconSize: [26, 26], iconAnchor: [13, 13]})}).addTo(map);
+      m.bindPopup("<b>" + l.price + "</b><br>" + l.address);
+      pts.push([l.lat, l.lon]);
+    });
+    map.fitBounds(L.latLngBounds(pts).pad(0.6), {maxZoom: 15});
+  } else {
+    document.getElementById("mapsec").hidden = true;
+  }
+})();
+"""
+
+
+def _coords(key, d, geo):
+    if d.get("lat") is not None:
+        return d["lat"], d["lon"]
+    return tuple(geo.get(key.rpartition("|")[0]) or (None, None))
+
+
+def _fill_in(key, d, state):
+    """Work out details for listings saved before a feature existed."""
+    geo = state.get("geocode", {})
+    lat, lon = _coords(key, d, geo)
+    if "hood" not in d:
+        d["hood"] = neighborhood(lat, lon)
+    if not d.get("crime"):
+        d["crime"] = crime_for(lat, lon)
+    if not d.get("commute"):
+        d["commute"] = commute(lat, lon)
+    if "was" not in d:
+        addr, _, price = key.rpartition("|")
+        earlier = [(day, int(k.rpartition("|")[2])) for k, day in state.get("seen", {}).items()
+                   if k.rpartition("|")[0] == addr and day < d["date"]]
+        d["was"] = max(earlier)[1] if earlier else None
+    return lat, lon
+
+
+def card_html(key, d, number=None):
+    esc = html.escape
+    walk = (f'{d["walk"]} min walk to {esc(d["station"])}' if d.get("walk") is not None
+            else "Not placed on the map: check the location")
+    badges = ""
+    if d.get("gone"):
+        badges += '<span class="badge gone">Taken down</span>'
+    if d.get("was") and d["was"] != d["price"]:
+        diff = d["was"] - d["price"]
+        cls, arrow = ("drop", "↓") if diff > 0 else ("up", "↑")
+        badges += f'<span class="badge {cls}">{arrow} ${abs(diff):,} · was ${d["was"]:,}</span>'
+    notes = "".join(f'<div class="note">{esc(n)}</div>' for n in d.get("notes", [])
+                    if not n.startswith("Price "))
+    hood = f'<div class="hood">{esc(d["hood"])}</div>' if d.get("hood") else ""
+    num = f'<span class="num">{number}</span>' if number else ""
+    pic = (f'<img class="photo" src="{esc(d["photo"])}" alt="" loading="lazy" '
+           f'referrerpolicy="no-referrer" onerror="this.remove()">' if d.get("photo") else "")
+    com = d.get("commute")
+    commute_line = (f'<div class="commute">~{com["minutes"]} min to {esc(WORK_NAME)} '
+                    f'<span>via {esc(com["station"])}, {esc(com["line"])}</span>'
+                    f'<div class="freq">{esc(com["freq"])}</div></div>' if com else "")
+    feats = "".join(f'<span class="feat">{esc(f)}</span>' for f in d.get("features", []))
+    feats = f'<div class="feats">{feats}</div>' if feats else ""
+    found = datetime.strptime(d["date"], "%Y-%m-%d")
+    return (f'<div class="card" data-key="{esc(key)}">{pic}<div class="body">'
+            f'<div class="toprow"><div class="price">{num}${d["price"]:,}</div>'
+            f'<div class="found">found {found:%b %-d}</div></div>{badges and f"<div class=badges>{badges}</div>"}{hood}'
+            f'<div class="addr">{esc(d["address"])} · {esc(d.get("beds") or "beds ?")}</div>'
+            f'<div class="walk">{walk}</div>{commute_line}{feats}{notes}'
+            f'<div class="links">{_site_links(d, d["address"])}</div>'
+            f'{crime_html(d["crime"]) if d.get("crime") else ""}'
+            f'<div class="acts"><button data-act="star" type="button">☆ Shortlist</button>'
+            f'<button data-act="hide" type="button">Hide</button></div></div></div>')
+
+
 def write_site(state, folder):
     esc = html.escape
     runs, details = state.get("runs", []), state.get("listings", {})
-    geo = state.get("geocode", {})
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
     body = ['<main><h1>Apartment finder</h1>',
             f'<p class="sub">New Chicago listings: {BEDROOMS} bedroom, ${MAX_RENT:,} or less, '
             f'north of North Ave, within a {MAX_WALK_MINUTES}-minute walk of the Brown Line or Metra.</p>']
+    map_points = []
     if runs:
         last = runs[0]
         when = datetime.strptime(last["time"], "%Y-%m-%d %H:%M")
         problems = [m for ok, m in last["status"] if not ok]
         health = ("all sources OK" if not problems else
-                  f"{len(problems)} source problem{'s' if len(problems) > 1 else ''}")
+                  f"{len(problems)} source problem{'s' if len(problems) > 1 else ''}: "
+                  + ", ".join(m.split(":")[0] for m in problems))
         body.append(f'<div class="status"><div class="dot {"bad" if problems else "ok"}"></div>'
-                    f'<b>{esc(last["subject"])}</b><span>Last run {when:%a %b %-d at %-I:%M %p} · {health}</span>'
+                    f'<b>{esc(last["subject"])}</b><span>Last run {when:%a %b %-d at %-I:%M %p} · {esc(health)}</span>'
                     '<button id="runbtn" class="runbtn" type="button">Run now</button></div>')
         body.append('<p id="runmsg" class="runmsg" role="status"></p>'
                     '<div id="setup" class="setup" hidden><b>One-time setup for the Run now button</b>'
@@ -1287,47 +1587,64 @@ def write_site(state, folder):
                         key=lambda kd: kd[1]["price"])
         body.append(f'<h2>New on {when:%A, %B %-d}</h2>')
         if todays:
-            body.append('<div class="cards">')
-            for _k, d in todays:
-                walk = (f'{d["walk"]} min walk to {esc(d["station"])}' if d.get("walk") is not None
-                        else "Not placed on the map: check the location")
-                notes = "".join(f'<div class="note">{esc(n)}</div>' for n in d.get("notes", []))
-                if "hood" not in d:          # listings saved before neighbourhoods existed
-                    coords = (d.get("lat"), d.get("lon"))
-                    if coords[0] is None:
-                        coords = geo.get(_k.rpartition("|")[0]) or (None, None)
-                    d["hood"] = neighborhood(*coords)
-                if not d.get("crime"):
-                    coords = (d.get("lat"), d.get("lon"))
-                    if coords[0] is None:
-                        coords = geo.get(_k.rpartition("|")[0]) or (None, None)
-                    d["crime"] = crime_for(*coords)
-                hood = f'<div class="hood">{esc(d["hood"])}</div>' if d.get("hood") else ""
-                pic = (f'<img class="photo" src="{esc(d["photo"])}" alt="" loading="lazy" '
-                       f'referrerpolicy="no-referrer" onerror="this.remove()">' if d.get("photo") else "")
-                body.append(f'<div class="card">{pic}<div class="price">${d["price"]:,}</div>{hood}'
-                            f'<div class="addr">{esc(d["address"])} · {esc(d.get("beds") or "beds ?")}</div>'
-                            f'<div class="walk">{walk}</div>{notes}'
-                            f'<div class="links">{_site_links(d, d["address"])}</div>'
-                            f'{crime_html(d["crime"]) if d.get("crime") else ""}</div>')
-            body.append('</div>')
+            cards = []
+            for k, d in todays:
+                lat, lon = _fill_in(k, d, state)
+                pin = None
+                if lat is not None:
+                    pin = len(map_points) + 1
+                    map_points.append({"lat": lat, "lon": lon, "price": f"${d['price']:,}",
+                                       "address": d["address"]})
+                cards.append(card_html(k, d, pin))
+            body.append('<div class="cards" id="today">' + "".join(cards) + '</div>')
         else:
-            body.append('<div class="empty">Nothing new matched your filters on this run.</div>')
+            body.append('<div class="empty">Nothing new matched your filters on this run.</div>'
+                        '<div id="today"></div>')
+        body.append('<button id="showhidden" class="linkbtn" type="button" hidden></button>')
     else:
-        body.append('<div class="empty">No runs yet.</div>')
+        body.append('<div class="empty">No runs yet.</div><div id="today"></div>'
+                    '<button id="showhidden" class="linkbtn" type="button" hidden></button>')
+
+    body.append('<section id="mapsec"><h2>Map</h2><div id="map"></div>'
+                '<p class="small">Numbers match the cards. Brown circles: Brown Line stations. '
+                'Blue circles: Metra stations.</p></section>')
+    body.append('<section id="shortsec" hidden><h2>Your shortlist</h2>'
+                '<p class="small">Saved in this browser. Listings stay here after they leave the daily view.</p>'
+                '<div class="cards" id="shortlist"></div></section>')
+
+    # every listing from the past 60 days, so shortlisted ones can be shown on later days
+    cutoff = (date.today() - timedelta(days=60)).isoformat()
+    pool = []
+    for k, d in sorted(details.items(), key=lambda kd: kd[1]["date"], reverse=True):
+        if d["date"] >= cutoff:
+            _fill_in(k, d, state)
+            pool.append(card_html(k, d))
+    body.append('<div id="pool" hidden>' + "".join(pool) + '</div>')
+
     body.append('<footer>Shows the listings found on the day of the latest run. '
                 'Walk times are estimates along the street grid at 3 mph. '
+                f'Commute times to {esc(WORK_NAME)} are rough estimates (walk, typical train ride and '
+                'the walk from the downtown stop), not live schedules. '
+                'Price changes compare with the last rent seen for the same address. '
+                '"Taken down" means the listing page says it was removed; sites that block checks stay unmarked. '
                 'Crime compares reported crimes per resident over the past 12 months in the listing\'s '
                 'community area with the city as a whole, from Chicago Police Department data on the '
                 'City of Chicago data portal. Violent: homicide, sexual assault, robbery, assault, battery. '
                 'Property: burglary, theft, motor vehicle theft, arson.</footer></main>')
+    stations = [{"name": f"{n} ({line})", "lat": la, "lon": lo, "brown": line == "Brown Line"}
+                for n, line, la, lo in STATIONS]
+    mapdata = json.dumps({"listings": map_points, "stations": stations}).replace("</", "<\\/")
     page = ('<!doctype html><html lang="en"><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width,initial-scale=1">'
             '<meta name="robots" content="noindex">'
             '<title>Apartment finder</title>'
+            '<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">'
             f'<style>{SITE_CSS}</style></head><body>' + "".join(body)
+            + f'<script type="application/json" id="mapdata">{mapdata}</script>'
+            '<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>'
             + '<script>' + RUN_JS.replace("__REPO__", os.environ.get("GITHUB_REPOSITORY", "frulming/apartment-finder"))
-            .replace("__WF__", WORKFLOW_FILE) + '</script></body></html>')
+            .replace("__WF__", WORKFLOW_FILE) + '</script>'
+            + '<script>' + PAGE_JS + '</script></body></html>')
     (folder / "index.html").write_text(page, encoding="utf-8")
 
 
@@ -1491,12 +1808,13 @@ def main():
         return
     if not creds:
         sys.exit("Run --setup first so the digest can be emailed.")
-    if SEND_EMAIL and (placed or unplaced or problems or SEND_WHEN_NOTHING_NEW):
+    if SEND_EMAIL and (placed or unplaced or (EMAIL_ON_PROBLEMS and problems) or SEND_WHEN_NOTHING_NEW):
         send_email(creds, subject, text, html_body)
         print("Digest sent.")
     today = date.today().isoformat()
     for item in placed + unplaced:
         state["seen"][f"{item.key}|{item.price}"] = today
+    status.append(check_still_listed(state))
     record_run(state, placed, unplaced, status, subject)
     save_state(state)
     if os.environ.get("GITHUB_ACTIONS") == "true":          # dashboard on the project page
