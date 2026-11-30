@@ -22,6 +22,7 @@ Commands
 from __future__ import annotations
 
 import argparse
+import base64
 import email
 import email.policy
 import getpass
@@ -1552,6 +1553,26 @@ def card_html(key, d, number=None):
             f'<button data-act="hide" type="button">Hide</button></div></div></div>')
 
 
+# Browser-tab and home-screen icon: a house on a transit line with a station marker.
+FAVICON_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <rect width="64" height="64" rx="14" fill="#7a4a1e"/>
+  <path d="M32 8 L52 25 V40 H12 V25 Z" fill="#fff"/>
+  <rect x="27" y="28" width="10" height="12" rx="1.5" fill="#7a4a1e"/>
+  <rect x="0" y="49" width="64" height="5" fill="#f2c98f"/>
+  <circle cx="32" cy="51.5" r="6.5" fill="#fff" stroke="#f2c98f" stroke-width="3.5"/>
+</svg>"""
+FAVICON_PNG_32 = "iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAADhklEQVR4AexUW0gUURj+zswuW5J2seyCF4p6qIgKKW+t3SCzy1P10kNZQSRFYE9qISooZuTlJSWSQoggCdMHb5CgPWcQGRJJYRJWYLq7JbvRTOc/6w6jznFn13xrmX/ON9/5/u//mJkdBaZf6YEVK4pyk8uKcpO6+fq1+Fiy/i+KvKY9y2iGaSSMAMW5ibn+pbGDjKGEMXaEMSSYhQvB5MWCniU0g2aF/ESA4qNJOWBKB2NsQ2hjsVYxg88KhVAKjyevBGMPF2ugzFcHe1Cak7hKYRrOg2G9TCjjmaLgxJUyUYRlOhlPd8KvKOf4I9DTZSIZ74qJxfnSR8g4mSeKMHEyvZzX0xWeJKIAcfFrceVuK7ak7jd8CRNHewZpA9BsfgeQYkMrJBs270B+bTsSkreIa/OJONojjZkPg1MoQBhNcHtb5lFcrm5BXPy6IGFxpj3SkNZi25KyFSD7TD7OFjfC6VpqaWImSUNa6jHzMjxvANXhxOkbNcjJKwR/XjKPOTxpqYd6yWOOwERIA8TErcSlyifYffiUSR4ZpF7yIC9ZpzRAfk0bUrbvkfXZ5smDvGQN0gCr1tv+c8i8DX4+L2kAo9sCvOlrx62TG3HzeIoowq9fPLNQhqeiCvB9dBi6phnuhMfHRozrSEBUASIZEE77P0BUd2B14qYZHyb68BAX7nZb7UsDhN5wq/Vp9XXoum74ESbOShviDPEsIA0wSzfnUlVVrEmIF6WqUdsgqs4sdxoKCq/iUv45UQWF15Dp3jsnpB0i4gBpmalwH8qEwxUD5+qtoghnH8rC3oxUOzNnaJR9BzIQSbkPZnEDhthdF7FkU46oZTsvCM59MDIvmqvs258Ou5WVnQaHQ4W6PAlQXXxo8GCOJYJzOp3cK42XfU8laGHvzFhQp039CALTWZsaN13Zh0pVae3tqrJa2Ks6DA2+hx7wIjA2AOh/RAXGXnHOh3dvh7hPHS+bfny2oumBRp53gpeto7enD4HAb/hH+uEbuA/vQCPHL+H3B9Db3W/LY1o0QbOVqq6xT0zTLk6TYRePx4eme80Y/vARv3yTmPJ6BG5qaIbP9zNsf0jAoOfRbPEOVHSNtkLXjvEv2peQYL51ctKDlsfPUV/dgPo7jQJ7Jr3ztRh7YgafVdHxuY1IEYBAZedop2vKu51/Ycu5qIev34hfaFE/eU17ltMMmkU81V8AAAD//yi2O68AAAAGSURBVAMAznl/ZnemANAAAAAASUVORK5CYII="
+FAVICON_PNG_180 = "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"
+
+
+def favicon_tags():
+    svg = base64.b64encode(FAVICON_SVG.encode()).decode()
+    return (f'<link rel="icon" type="image/svg+xml" href="data:image/svg+xml;base64,{svg}">'
+            f'<link rel="icon" type="image/png" sizes="32x32" href="data:image/png;base64,{FAVICON_PNG_32}">'
+            f'<link rel="apple-touch-icon" href="data:image/png;base64,{FAVICON_PNG_180}">'
+            '<meta name="theme-color" content="#7a4a1e">')
+
+
 def write_site(state, folder):
     esc = html.escape
     runs, details = state.get("runs", []), state.get("listings", {})
@@ -1637,7 +1658,7 @@ def write_site(state, folder):
     page = ('<!doctype html><html lang="en"><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width,initial-scale=1">'
             '<meta name="robots" content="noindex">'
-            '<title>Apartment finder</title>'
+            '<title>Apartment finder</title>' + favicon_tags() +
             '<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">'
             f'<style>{SITE_CSS}</style></head><body>' + "".join(body)
             + f'<script type="application/json" id="mapdata">{mapdata}</script>'
