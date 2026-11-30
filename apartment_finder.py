@@ -1273,10 +1273,10 @@ def write_dashboard(state, path):
 # Web page (published with GitHub Pages)
 # ----------------------------------------------------------------------------
 SITE_CSS = """
-:root{--bg:#f6f5f1;--card:#fff;--ink:#1d1d1b;--muted:#6b6a64;--line:#e4e2da;--brown:#7a4a1e;
+:root{--bgart:.12;--bg:#f6f5f1;--card:#fff;--ink:#1d1d1b;--muted:#6b6a64;--line:#e4e2da;--brown:#7a4a1e;
 --ok:#2f7d4f;--bad:#b3261e;--warn:#9a5b00;--chip:#efe9df}
 @media (prefers-color-scheme:dark){:root{--bg:#141412;--card:#1e1d1b;--ink:#ecebe6;--muted:#a3a19a;
---line:#34322e;--brown:#d9a066;--ok:#6cc58f;--bad:#f2867d;--warn:#e3a94b;--chip:#2b2925}}
+--line:#34322e;--bgart:.14;--brown:#d9a066;--ok:#6cc58f;--bad:#f2867d;--warn:#e3a94b;--chip:#2b2925}}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);
 font:16px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}
 main{max-width:960px;margin:0 auto;padding:28px 16px 60px}
@@ -1315,6 +1315,8 @@ border-radius:8px;padding:5px 10px;cursor:pointer}.acts button:hover,.linkbtn:ho
 .card.is-starred{border-color:var(--brown);box-shadow:0 0 0 1px var(--brown)}
 .card.is-hidden{display:none}body.show-hidden .card.is-hidden{display:flex;opacity:.55}
 .linkbtn{margin-top:12px}
+.bgart{position:fixed;inset:0;z-index:-1;pointer-events:none;color:var(--muted);opacity:var(--bgart)}
+.bgart svg{width:100%;height:100%;display:block}
 .earlier{margin-top:26px}.earlier summary{cursor:pointer;font-weight:700;font-size:18px;padding:4px 0;list-style-position:inside}
 .earlier summary span{font-weight:400;font-size:14px;color:var(--muted);margin-left:6px}.earlier .cards{margin-top:12px}
 #map{height:360px;border-radius:12px;border:1px solid var(--line);z-index:0}
@@ -1575,6 +1577,42 @@ def favicon_tags():
             '<meta name="theme-color" content="#7a4a1e">')
 
 
+def grid_background_svg():
+    """Faint Chicago street grid for the page background: half-mile streets plus the big
+    diagonals (Milwaukee, Lincoln, Clark, Elston). Drawn in currentColor, so CSS sets the
+    colour for light and dark mode."""
+    lon0, lon1, lat0, lat1 = -87.86, -87.60, 41.895, 42.035
+    w = 1000
+    h = int(w * (lat1 - lat0) * 69.05 / ((lon1 - lon0) * 51.4))
+
+    def xy(lat, lon):
+        return (lon - lon0) / (lon1 - lon0) * w, (lat1 - lat) / (lat1 - lat0) * h
+
+    parts = []
+    lat = lat0
+    while lat < lat1:                         # east-west streets every half mile
+        y = xy(lat, lon0)[1]
+        parts.append(f'<line x1="0" y1="{y:.1f}" x2="{w}" y2="{y:.1f}" stroke-width="1.2"/>')
+        lat += 0.5 / 69.05
+    lon = lon0
+    while lon < lon1:                         # north-south streets every half mile
+        x = xy(lat0, lon)[0]
+        parts.append(f'<line x1="{x:.1f}" y1="0" x2="{x:.1f}" y2="{h}" stroke-width="1.2"/>')
+        lon += 0.5 / 51.4
+    diagonals = [
+        [(41.885, -87.648), (41.93, -87.705), (41.97, -87.765), (42.0, -87.80)],   # Milwaukee
+        [(41.91, -87.635), (41.94, -87.66), (41.975, -87.695), (41.995, -87.71)],  # Lincoln
+        [(41.90, -87.632), (41.95, -87.66), (42.0, -87.668), (42.03, -87.676)],    # Clark
+        [(41.90, -87.66), (41.94, -87.705), (41.97, -87.745), (41.99, -87.765)],   # Elston
+    ]
+    for line in diagonals:
+        pts = " ".join(f"{x:.1f},{y:.1f}" for x, y in (xy(*q) for q in line))
+        parts.append(f'<polyline points="{pts}" fill="none" stroke-width="3"/>')
+    return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" '
+            f'preserveAspectRatio="xMidYMid slice" stroke="currentColor" aria-hidden="true">'
+            + "".join(parts) + '</svg>')
+
+
 def write_site(state, folder):
     esc = html.escape
     runs, details = state.get("runs", []), state.get("listings", {})
@@ -1672,7 +1710,8 @@ def write_site(state, folder):
             '<meta name="robots" content="noindex">'
             '<title>Apartment finder</title>' + favicon_tags() +
             '<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">'
-            f'<style>{SITE_CSS}</style></head><body>' + "".join(body)
+            f'<style>{SITE_CSS}</style></head><body>'
+            + f'<div class="bgart">{grid_background_svg()}</div>' + "".join(body)
             + f'<script type="application/json" id="mapdata">{mapdata}</script>'
             '<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>'
             + '<script>' + RUN_JS.replace("__REPO__", os.environ.get("GITHUB_REPOSITORY", "frulming/apartment-finder"))
