@@ -55,6 +55,7 @@ NEAR_MISS_MINUTES = 2      # also show listings up to this much over, marked "ju
 MIN_LATITUDE = 41.9104     # North Ave (1600 N): nothing south of this counts as north side
 WALK_MINUTES_PER_MILE = 20  # 3 mph
 LOOKBACK_DAYS = 3          # how far back to read alert emails
+SEND_EMAIL = False         # the web page replaces the digest email; set True to get it again
 SEND_WHEN_NOTHING_NEW = True
 RUN_HOUR, RUN_MINUTE = 8, 0  # used by --install-schedule
 
@@ -159,6 +160,7 @@ class Listing:
     walk_min: float | None = None
     links: dict = field(default_factory=dict)   # source -> url
     notes: list = field(default_factory=list)
+    photo: str = ""         # listing photo URL, from the alert email or Domu page
 
 
 FOREIGN_ZIP_RE = re.compile(r"\b(?!60)\d{5}\b")
@@ -217,7 +219,56 @@ def price_for_bedrooms(text):
     return (min(wanted), (BEDROOMS, BEDROOMS)) if wanted else None
 
 
-def make_listing(source, text, link_titles, link, base_url):
+SKIP_IMAGE_RE = re.compile(r"logo|icon|pixel|spacer|track|beacon|badge|avatar|open\.|/o/|staticmap|"
+                           r"maps\.googleapis|social|facebook|twitter|instagram|app-?store|google-?play", re.I)
+
+
+def good_image(src, base_url="", keep_query=False):
+    """A usable listing photo URL, or ''. Logos, icons and tracking pixels are skipped, and
+    the query string (where email tokens can live) is dropped unless the site needs it."""
+    from urllib.parse import urlsplit, urlunsplit
+    if not src or src.startswith("data:"):
+        return ""
+    src = urljoin(base_url, src.strip().split()[0])
+    parts = urlsplit(src)
+    if parts.scheme not in ("http", "https") or SKIP_IMAGE_RE.search(src):
+        return ""
+    if TRACKING_HOST_RE.search(parts.netloc):
+        return ""
+    return src if keep_query else urlunsplit((parts.scheme, parts.netloc, parts.path, "", ""))
+
+
+def _img_src(img):
+    for attr in ("src", "data-src", "data-lazy-src", "srcset", "data-srcset"):
+        if img.get(attr):
+            return img[attr]
+    return ""
+
+
+def _small(img):
+    for attr in ("width", "height"):
+        try:
+            if int(str(img.get(attr, "999")).rstrip("px")) <= 80:
+                return True
+        except ValueError:
+            pass
+    return False
+
+
+def photo_from(*tags, base_url="", keep_query=False):
+    for tag in tags:
+        if tag is None:
+            continue
+        for img in tag.find_all("img"):
+            if _small(img):
+                continue
+            src = good_image(_img_src(img), base_url, keep_query)
+            if src:
+                return src
+    return ""
+
+
+def make_listing(source, text, link_titles, link, base_url, photo=""):
     parsed = parse_address(text)
     picked = price_for_bedrooms(text)
     if not parsed or not picked:
@@ -230,7 +281,8 @@ def make_listing(source, text, link_titles, link, base_url):
     url = urljoin(base_url, link) if link else base_url
     zip_match = ZIP_RE.search(text)
     return Listing(source=source, url=url, address=parsed[0], key=parsed[1], price=price,
-                   beds=beds, zip=zip_match.group(1) if zip_match else "", links={source: url})
+                   beds=beds, zip=zip_match.group(1) if zip_match else "", links={source: url},
+                   photo=photo)
 
 
 def usable_link(href):
@@ -247,6 +299,8 @@ def split_by_address(block):
     for el in block.descendants:
         if getattr(el, "name", None) == "a" and usable_link(el.get("href")):
             events.append(("a", el["href"], None))
+        elif getattr(el, "name", None) == "img" and not _small(el) and good_image(_img_src(el)):
+            events.append(("i", good_image(_img_src(el)), None))
         elif isinstance(el, str) and el.strip() and getattr(el.parent, "name", "") not in ("script", "style"):
             events.append(("s", el.strip(), id(el)))
     starts = [i for i, (kind, val, _) in enumerate(events) if kind == "s" and local_matches(val)]
@@ -259,6 +313,11 @@ def split_by_address(block):
         link = (links_before[-1:] or links_after[:1] or [""])[0]
         return text, link, {ref for kind, _, ref in piece if kind == "s"}
 
+    def photo(lo, start, hi):
+        after = [v for k, v, _ in events[start:hi] if k == "i"]
+        before = [v for k, v, _ in events[lo:start] if k == "i"]
+        return (after[:1] or before[-1:] or [""])[0]
+
     forward, backward = [], []
     for n, start in enumerate(starts):
         prev = starts[n - 1] if n else -1
@@ -268,11 +327,11 @@ def split_by_address(block):
         before_links = [v for k, v, _ in events[prev + 1:start] if k == "a"]
         if before_links:
             link = before_links[-1]
-        forward.append((text, lead, link, ids))
+        forward.append((text, lead, link, ids, photo(prev + 1, start, nxt)))
         text, link, ids = chunk(prev + 1, start + 1, start + 1)   # price before the address
         later = [v for k, v, _ in events[start + 1:nxt] if k == "a"]
         before = [v for k, v, _ in events[prev + 1:start + 1] if k == "a"]
-        backward.append((text, "", (before[-1:] or later[:1] or [""])[0], ids))
+        backward.append((text, "", (before[-1:] or later[:1] or [""])[0], ids, photo(prev + 1, start + 1, start + 1)))
 
     def score(chunks):
         return sum(1 for text, *_ in chunks if PRICE_RE.search(text))
@@ -322,7 +381,8 @@ def extract_listings(markup, source, base_url=""):
         link = next((a["href"] for a in card.find_all("a", href=True) if usable_link(a["href"])), "")
         if not link and card.find_parent("a", href=True):      # the whole card is one link
             link = card.find_parent("a", href=True)["href"]
-        item = make_listing(source, text, titles, link, base_url)
+        item = make_listing(source, text, titles, link, base_url,
+                            photo_from(card, card.find_parent("a"), base_url=base_url))
         if item:
             found.append(item)
     split_cache, done = {}, set()
@@ -330,11 +390,11 @@ def extract_listings(markup, source, base_url=""):
         if id(node) in covered:
             continue
         chunks = split_cache.setdefault(id(card), split_by_address(card))
-        for n, (text, lead, link, ids) in enumerate(chunks):
+        for n, (text, lead, link, ids, pic) in enumerate(chunks):
             # skip pieces that overlap a listing already read in pass 1
             if id(node) in ids and (id(card), n) not in done and not ids & covered:
                 done.add((id(card), n))
-                item = make_listing(source, text, lead, link, base_url)
+                item = make_listing(source, text, lead, link, base_url, pic)
                 if item:
                     found.append(item)
     unique = {}
@@ -380,7 +440,8 @@ def parse_domu(markup, base_url):
         item = Listing(source="Domu", url=url, address=address.replace(", Chicago, IL", ","),
                        key=key, price=int(price.group(1).replace(",", "")),
                        beds=parse_beds(title_tag.get_text(" ", strip=True) if title_tag else ""),
-                       links={"Domu": url})
+                       links={"Domu": url},
+                       photo=photo_from(card, base_url=base_url, keep_query=True))
         try:
             lat, lon = card.get("data-position", "").split(",")
             item.lat, item.lon = float(lat), float(lon)
@@ -618,6 +679,7 @@ def select(listings, state):
             kept.beds = kept.beds or item.beds
             kept.zip = kept.zip or item.zip
             kept.notes = kept.notes or item.notes
+            kept.photo = kept.photo or item.photo
             if kept.lat is None:
                 kept.lat, kept.lon = item.lat, item.lon
     placed, unplaced = [], []
@@ -952,7 +1014,8 @@ def record_run(state, placed, unplaced, status, subject):
             "walk": round(item.walk_min) if item.walk_min is not None else None,
             "links": item.links, "notes": item.notes, "lat": item.lat, "lon": item.lon,
             "hood": neighborhood(item.lat, item.lon), "crime": crime_for(item.lat, item.lon),
-            "public_links": {src: public_link(url) for src, url in item.links.items()}}
+            "public_links": {src: public_link(url) for src, url in item.links.items()},
+            "photo": item.photo}
     runs = state.setdefault("runs", [])
     runs.insert(0, {"time": datetime.now().strftime("%Y-%m-%d %H:%M"),
                     "new": len(placed) + len(unplaced), "subject": subject,
@@ -1044,9 +1107,11 @@ border:1px solid var(--line);border-radius:12px;padding:14px 16px}
 .dot{width:12px;height:12px;border-radius:50%;flex:none}.dot.ok{background:var(--ok)}.dot.bad{background:var(--bad)}
 .status b{font-size:17px}.status span{color:var(--muted)}
 .cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:12px}
-.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px 16px}
+.card{overflow:hidden;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px 16px}
 .price{font-size:22px;font-weight:700}.addr{font-weight:600;margin:2px 0 6px}
 .walk{color:var(--brown);font-weight:600}
+.photo{display:block;width:calc(100% + 32px);margin:-14px -16px 12px;aspect-ratio:4/3;object-fit:cover;
+border-radius:12px 12px 0 0;background:var(--chip)}
 .crime{margin-top:10px;font-size:13px;line-height:1.5;border-top:1px solid var(--line);padding-top:8px}
 .crime .lbl{color:var(--muted)}.lo{color:var(--ok);font-weight:600}.hi{color:var(--bad);font-weight:600}
 .hood{font-size:13px;font-weight:600;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);margin-top:2px}.note{color:var(--warn);font-size:14px;margin-top:6px}
@@ -1123,7 +1188,9 @@ def write_site(state, folder):
                         coords = geo.get(_k.rpartition("|")[0]) or (None, None)
                     d["crime"] = crime_for(*coords)
                 hood = f'<div class="hood">{esc(d["hood"])}</div>' if d.get("hood") else ""
-                body.append(f'<div class="card"><div class="price">${d["price"]:,}</div>{hood}'
+                pic = (f'<img class="photo" src="{esc(d["photo"])}" alt="" loading="lazy" '
+                       f'referrerpolicy="no-referrer" onerror="this.remove()">' if d.get("photo") else "")
+                body.append(f'<div class="card">{pic}<div class="price">${d["price"]:,}</div>{hood}'
                             f'<div class="addr">{esc(d["address"])} · {esc(d.get("beds") or "beds ?")}</div>'
                             f'<div class="walk">{walk}</div>{notes}'
                             f'<div class="links">{_site_links(d, d["address"])}</div>'
@@ -1301,7 +1368,7 @@ def main():
         return
     if not creds:
         sys.exit("Run --setup first so the digest can be emailed.")
-    if placed or unplaced or problems or SEND_WHEN_NOTHING_NEW:
+    if SEND_EMAIL and (placed or unplaced or problems or SEND_WHEN_NOTHING_NEW):
         send_email(creds, subject, text, html_body)
         print("Digest sent.")
     today = date.today().isoformat()
