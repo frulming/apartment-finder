@@ -1145,6 +1145,13 @@ border:1px solid var(--line);border-radius:12px;padding:14px 16px}
 .card{overflow:hidden;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px 16px}
 .price{font-size:22px;font-weight:700}.addr{font-weight:600;margin:2px 0 6px}
 .walk{color:var(--brown);font-weight:600}
+.runbtn{margin-left:auto;font:inherit;font-size:14px;font-weight:600;border:0;border-radius:8px;
+padding:7px 14px;background:var(--brown);color:var(--bg);cursor:pointer}.runbtn:disabled{opacity:.5;cursor:default}
+.runmsg{color:var(--muted);font-size:14px;margin:8px 2px 0;min-height:1em}
+.setup{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px 16px;margin-top:10px;font-size:14px}
+.setup p{margin:6px 0 10px}.setup input{font:inherit;width:100%;max-width:420px;padding:8px 10px;border-radius:8px;
+border:1px solid var(--line);background:var(--bg);color:var(--ink);margin-right:8px;margin-bottom:8px}
+.setup .runbtn{margin-left:0}.small{font-size:13px;color:var(--muted)}
 .photo{display:block;width:calc(100% + 32px);margin:-14px -16px 12px;aspect-ratio:4/3;object-fit:cover;
 border-radius:12px 12px 0 0;background:var(--chip)}
 .crime{margin-top:10px;font-size:13px;line-height:1.5;border-top:1px solid var(--line);padding-top:8px}
@@ -1185,6 +1192,67 @@ def _site_links(d, address):
     return " ".join(links)
 
 
+WORKFLOW_FILE = "apartment-finder.yml"
+
+# "Run now" button. The page is public, so it holds no password: the button uses a GitHub
+# token that you paste in once and that stays in your own browser (localStorage). Without a
+# token, it opens the workflow on GitHub, where "Run workflow" works when signed in.
+RUN_JS = r"""
+(function(){
+  var REPO = "__REPO__", WF = "__WF__", KEY = "af_token";
+  var btn = document.getElementById("runbtn"), msg = document.getElementById("runmsg");
+  var setup = document.getElementById("setup"), field = document.getElementById("tok");
+  var actions = "https://github.com/" + REPO + "/actions/workflows/" + WF;
+  function get(){ try { return localStorage.getItem(KEY) || ""; } catch (e) { return ""; } }
+  function put(v){ try { v ? localStorage.setItem(KEY, v) : localStorage.removeItem(KEY); } catch (e) {} }
+  function say(t){ msg.textContent = t; }
+  function api(path, opts){
+    opts = opts || {};
+    opts.headers = {"Authorization": "Bearer " + get(), "Accept": "application/vnd.github+json"};
+    return fetch("https://api.github.com/repos/" + REPO + path, opts);
+  }
+  function watch(startedAt){
+    api("/actions/workflows/" + WF + "/runs?per_page=1&event=workflow_dispatch").then(function(r){ return r.json(); })
+    .then(function(d){
+      var run = d.workflow_runs && d.workflow_runs[0];
+      if (run && new Date(run.created_at) >= startedAt) {
+        if (run.status === "completed") {
+          if (run.conclusion === "success") { say("Done. Loading the new results..."); setTimeout(function(){ location.reload(); }, 20000); }
+          else { say("The run failed. Open GitHub Actions to see why."); btn.disabled = false; }
+          return;
+        }
+        say("Running... (about 4 minutes, this page reloads by itself when it's done)");
+      }
+      setTimeout(function(){ watch(startedAt); }, 20000);
+    }).catch(function(){ setTimeout(function(){ watch(startedAt); }, 20000); });
+  }
+  function run(){
+    if (!get()) { setup.hidden = false; return; }
+    btn.disabled = true; say("Starting...");
+    var startedAt = new Date(Date.now() - 60000);
+    api("/actions/workflows/" + WF + "/dispatches", {method: "POST", body: JSON.stringify({ref: "main"})})
+    .then(function(r){
+      if (r.status === 204) { say("Started. Running... (about 4 minutes)"); setTimeout(function(){ watch(startedAt); }, 15000); }
+      else if (r.status === 401 || r.status === 403 || r.status === 404) {
+        say("GitHub didn't accept the saved token (it may have expired). Paste a new one."); btn.disabled = false;
+        put(""); setup.hidden = false;
+      } else { say("GitHub answered with an error (" + r.status + "). Try again in a minute."); btn.disabled = false; }
+    }).catch(function(){ say("Couldn't reach GitHub. Check your connection."); btn.disabled = false; });
+  }
+  btn.addEventListener("click", run);
+  document.getElementById("save").addEventListener("click", function(){
+    var v = field.value.trim();
+    if (!v) return;
+    put(v); field.value = ""; setup.hidden = true; run();
+  });
+  document.getElementById("forget").addEventListener("click", function(e){
+    e.preventDefault(); put(""); say("Token removed from this browser.");
+  });
+  document.getElementById("ghlink").href = actions;
+})();
+"""
+
+
 def write_site(state, folder):
     esc = html.escape
     runs, details = state.get("runs", []), state.get("listings", {})
@@ -1201,7 +1269,19 @@ def write_site(state, folder):
         health = ("all sources OK" if not problems else
                   f"{len(problems)} source problem{'s' if len(problems) > 1 else ''}")
         body.append(f'<div class="status"><div class="dot {"bad" if problems else "ok"}"></div>'
-                    f'<b>{esc(last["subject"])}</b><span>Last run {when:%a %b %-d at %-I:%M %p} · {health}</span></div>')
+                    f'<b>{esc(last["subject"])}</b><span>Last run {when:%a %b %-d at %-I:%M %p} · {health}</span>'
+                    '<button id="runbtn" class="runbtn" type="button">Run now</button></div>')
+        body.append('<p id="runmsg" class="runmsg" role="status"></p>'
+                    '<div id="setup" class="setup" hidden><b>One-time setup for the Run now button</b>'
+                    '<p>The button needs a GitHub token that can start this workflow. It is saved only in this '
+                    'browser, never on the page. Create one at '
+                    '<a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">'
+                    'GitHub token settings</a>: choose <i>Only select repositories</i>, pick apartment-finder, '
+                    'and under Repository permissions set <i>Actions</i> to <i>Read and write</i>.</p>'
+                    '<input id="tok" type="password" autocomplete="off" placeholder="Paste the token (github_pat_...)">'
+                    '<button id="save" class="runbtn" type="button">Save and run</button>'
+                    '<p class="small">No token? <a id="ghlink" href="#" target="_blank" rel="noopener">Open the workflow on GitHub</a> '
+                    'and click Run workflow there. <a id="forget" href="#">Remove the saved token</a></p></div>')
         run_day = last["time"][:10]
         todays = sorted(((k, d) for k, d in details.items() if d["date"] == run_day),
                         key=lambda kd: kd[1]["price"])
@@ -1245,7 +1325,9 @@ def write_site(state, folder):
             '<meta name="viewport" content="width=device-width,initial-scale=1">'
             '<meta name="robots" content="noindex">'
             '<title>Apartment finder</title>'
-            f'<style>{SITE_CSS}</style></head><body>' + "".join(body) + '</body></html>')
+            f'<style>{SITE_CSS}</style></head><body>' + "".join(body)
+            + '<script>' + RUN_JS.replace("__REPO__", os.environ.get("GITHUB_REPOSITORY", "frulming/apartment-finder"))
+            .replace("__WF__", WORKFLOW_FILE) + '</script></body></html>')
     (folder / "index.html").write_text(page, encoding="utf-8")
 
 
