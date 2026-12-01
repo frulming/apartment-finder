@@ -310,10 +310,34 @@
     "station": "Grayland",
     "line": "Metra MD-N",
     "freq": "Metra: about every 30 min at rush hour, hourly off-peak; check the schedule"
-   }
+   },
+   "checked": "2026-11-30"
   }
  },
  "runs": [
+  {
+   "time": "2026-11-30 21:53",
+   "new": 0,
+   "subject": "Apartment finder: a source needs attention",
+   "status": [
+    [
+     true,
+     "Domu: 163 listings read from 22 neighbourhood pages"
+    ],
+    [
+     false,
+     "Gmail: could not sign in (error: b'[AUTHENTICATIONFAILED] Invalid credentials (Failure)')"
+    ],
+    [
+     true,
+     "Crime data: past 12 months for 77 community areas"
+    ],
+    [
+     true,
+     "Still-listed check: 1 recent listings checked, 0 newly taken down"
+    ]
+   ]
+  },
   {
    "time": "2026-11-30 06:52",
    "new": 1,

@@ -2,7 +2,7 @@
 
 Daily results for: 1 bedroom, $1,500 or less, north of North Ave, 10-minute walk to the Brown Line or Metra. This page is rewritten after every run.
 
-**Last run:** Mon Nov 30, 2026 at 6:52 AM: 1 new apartment near the Brown Line / Metra (all sources OK)
+**Last run:** Mon Nov 30, 2026 at 9:53 PM: Apartment finder: a source needs attention (1 source problem)
 
 ## New on Nov 30
 
@@ -15,19 +15,15 @@ Daily results for: 1 bedroom, $1,500 or less, north of North Ave, 10-minute walk
 | | Source | Result |
 |---|---|---|
 | OK | Domu | 163 listings read from 22 neighbourhood pages |
-| OK | Zillow | 6 emails, 28 listings read |
-| OK | Redfin | no alert emails in the last 3 days |
-| OK | Apartments.com | no alert emails in the last 3 days |
-| OK | Domu | no alert emails in the last 3 days |
-| OK | Craigslist | no alert emails in the last 3 days |
-| OK | Zumper | no alert emails in the last 3 days |
+| **Problem** | Gmail | could not sign in (error: b'[AUTHENTICATIONFAILED] Invalid credentials (Failure)') |
 | OK | Crime data | past 12 months for 77 community areas |
-| OK | Still-listed check | 0 recent listings checked, 0 newly taken down |
+| OK | Still-listed check | 1 recent listings checked, 0 newly taken down |
 
 ## Recent runs
 
 | Date | New listings | Result |
 |---|---|---|
+| Mon Nov 30, 9:53 PM | 0 | problem: Gmail |
 | Mon Nov 30, 6:52 AM | 1 | all sources OK |
 | Mon Nov 30, 4:39 AM | 0 | all sources OK |
 | Mon Nov 30, 4:18 AM | 0 | problem: Crime data |
@@ -41,7 +37,6 @@ Daily results for: 1 bedroom, $1,500 or less, north of North Ave, 10-minute walk
 | Sun Nov 29, 6:35 AM | 0 | all sources OK |
 | Sun Nov 29, 6:23 AM | 0 | all sources OK |
 | Sun Nov 29, 6:16 AM | 0 | all sources OK |
-| Sun Nov 29, 6:01 AM | 2 | all sources OK |
 
 ## Every listing found
 
